@@ -1,0 +1,33 @@
+{
+  "name": "lid-monorepo",
+  "version": "0.1.0",
+  "private": true,
+  "description": "LID v0.1 — Minimal Agent-First Organization, Role-DAG, Deterministic Verification & Escrow Protocol",
+  "type": "module",
+  "scripts": {
+    "build": "pnpm -r build",
+    "typecheck": "pnpm -r typecheck && tsc -p tsconfig.json --noEmit",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "dev:api": "pnpm --filter @lid/api dev",
+    "dev:web": "pnpm --filter @lid/web dev",
+    "dev:mcp": "pnpm --filter @lid/mcp dev",
+    "start": "node apps/api/dist/server.js",
+    "demo": "tsx scripts/demo-burst-pipe.ts"
+  },
+  "devDependencies": {
+    "@lid/api": "workspace:*",
+    "@lid/db": "workspace:*",
+    "@lid/mcp": "workspace:*",
+    "@lid/protocol": "workspace:*",
+    "@modelcontextprotocol/sdk": "^1.11.1",
+    "@types/node": "^22.15.0",
+    "tsx": "^4.19.2",
+    "typescript": "^5.8.3",
+    "vitest": "^3.1.2"
+  },
+  "engines": {
+    "node": ">=22.0.0",
+    "pnpm": ">=9.0.0"
+  }
+}

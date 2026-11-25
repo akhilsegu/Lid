@@ -1,0 +1,77 @@
+import { Hono } from 'hono';
+import { cors } from 'hono/cors';
+import { LidError } from '@lid/protocol';
+import { createLidDatabase, type LidDatabase } from '@lid/db';
+import { LidService } from './service.js';
+import { createPrincipalRoutes } from './routes/principals.js';
+import { createParticipantRoutes } from './routes/participants.js';
+import { createOrgRoutes } from './routes/orgs.js';
+import { createTaskRoutes } from './routes/tasks.js';
+import { createMaintenanceRoutes } from './routes/maintenance.js';
+
+export * from './service.js';
+export * from './gates.js';
+export * from './demo-seed.js';
+
+export interface CreateLidAppOptions {
+  db?: LidDatabase;
+  dbPath?: string;
+  now?: () => Date;
+}
+
+export function createLidApp(options: CreateLidAppOptions = {}) {
+  const db = options.db ?? createLidDatabase(options.dbPath ?? ':memory:');
+  const service = new LidService({ db, now: options.now });
+
+  const app = new Hono();
+  app.use('*', cors());
+
+  app.onError((err, c) => {
+    if (err instanceof LidError) {
+      return c.json(err.toJSON(), err.httpStatus as 400 | 401 | 403 | 404 | 409 | 500);
+    }
+    if (err instanceof SyntaxError) {
+      return c.json(
+        { error: { code: 'VALIDATION_ERROR', message: 'Invalid JSON request body' } },
+        400,
+      );
+    }
+    console.error('[LID API Error]', err);
+    return c.json(
+      { error: { code: 'INTERNAL_ERROR', message: err.message || 'Internal server error' } },
+      500,
+    );
+  });
+
+  app.get('/health', (c) =>
+    c.json({
+      status: 'ok',
+      protocol: 'LID',
+      version: '0.1.0',
+      now: service.now().toISOString(),
+    }),
+  );
+
+  app.route('/v1/principals', createPrincipalRoutes(service));
+  app.route('/v1/participants', createParticipantRoutes(service));
+  app.route('/v1/orgs', createOrgRoutes(service));
+  app.route('/v1/tasks', createTaskRoutes(service));
+  app.route('/v1/maintenance', createMaintenanceRoutes(service));
+
+  // Claims release endpoint
+  app.post('/v1/claims/:id/release', async (c) => {
+    const id = c.req.param('id');
+    const body = await c.req.json();
+    const result = service.releaseClaim(id, String(body.participantId ?? ''));
+    return c.json(result);
+  });
+
+  // 1-Tap Human Worker Task Link endpoint (strictly scoped per-task context)
+  app.get('/v1/worker-links/:token', (c) => {
+    const token = c.req.param('token');
+    const task = service.getTaskByWorkerLinkToken(token);
+    return c.json({ task });
+  });
+
+  return { app, service, db };
+}

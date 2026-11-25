@@ -1,0 +1,2554 @@
+import { createHash, randomBytes, randomInt, randomUUID, timingSafeEqual } from 'node:crypto';
+import {
+  LidError,
+  OrgSpecSchema,
+  CreatePrincipalRequestSchema,
+  UpdatePrincipalBudgetRequestSchema,
+  CreateParticipantRequestSchema,
+  ClaimTaskRequestSchema,
+  SubmitTaskRequestSchema,
+  ApproveTaskRequestSchema,
+  RejectTaskRequestSchema,
+  DisputeTaskRequestSchema,
+  CloseOrgRequestSchema,
+  compileRoleDag,
+  computeHoldbackSplit,
+  inspectUntrustedSubmission,
+  buildUntrustedUpstreamArtifact,
+  type AcceptanceSpec,
+  type OrgStatus,
+  type ParticipantKind,
+  type ProofMetadata,
+  type TaskSpec,
+  type TaskStatus,
+  type UntrustedUpstreamArtifact,
+} from '@lid/protocol';
+import {
+  type LidDatabase,
+  type LedgerEntryRecord,
+  type OrgEscrowBalances,
+  type PrincipalBudgetSummary,
+  type AuditEventRow,
+  appendAuditEvent,
+  getOrgEscrowBalances,
+  getPrincipalBudgetSummary,
+  listAuditEvents,
+  listMaturedHoldbacks,
+  listOrgLedgerEntries,
+  recordLedgerEntryTx,
+} from '@lid/db';
+import {
+  evaluateDeterministicGates,
+  hashOtp,
+  type DeterministicVerificationOutcome,
+} from './gates.js';
+
+export interface LidServiceOptions {
+  db: LidDatabase;
+  now?: () => Date;
+}
+
+export interface PrincipalRecord {
+  id: string;
+  name: string;
+  budgetCapMinor: number;
+  currency: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ParticipantRecord {
+  id: string;
+  name: string;
+  kind: ParticipantKind;
+  capabilities: string[];
+  verified: boolean;
+  metadata: Record<string, unknown>;
+  createdAt: string;
+}
+
+export interface SubmissionView {
+  id: string;
+  taskId: string;
+  orgId: string;
+  claimId: string;
+  participantId: string;
+  status: string;
+  untrustedPayload: Record<string, unknown>;
+  proofMetadata: ProofMetadata;
+  contentHash: string;
+  quarantineFlags: string[];
+  gateResult: DeterministicVerificationOutcome;
+  submittedAt: string;
+  decidedAt: string | null;
+}
+
+export interface SweepReport {
+  sweptAt: string;
+  expiredClaims: number;
+  releasedHoldbacks: number;
+  autoClosedOrgs: number;
+  expiredOrgs: number;
+}
+
+function hashPrincipalToken(token: string): string {
+  return createHash('sha256').update(`lid_principal_tok:${token}`, 'utf8').digest('hex');
+}
+
+function verifyPrincipalTokenHash(token: string | undefined, expectedHash: string): boolean {
+  if (!token) return false;
+  const computed = hashPrincipalToken(token);
+  const a = Buffer.from(computed, 'hex');
+  const b = Buffer.from(expectedHash, 'hex');
+  if (a.length !== b.length) return false;
+  return timingSafeEqual(a, b);
+}
+
+function generateOtpCode(): string {
+  return String(randomInt(100_000, 1_000_000));
+}
+
+function generatePrincipalToken(): string {
+  return `lid_ptok_${randomBytes(24).toString('hex')}`;
+}
+
+function generateWorkerLinkToken(): string {
+  return `lid_wlnk_${randomBytes(16).toString('hex')}`;
+}
+
+export class LidService {
+  public readonly db: LidDatabase;
+  private readonly nowFn: () => Date;
+
+  constructor(options: LidServiceOptions) {
+    this.db = options.db;
+    this.nowFn = options.now ?? (() => new Date());
+  }
+
+  public now(): Date {
+    return this.nowFn();
+  }
+
+  private nowIso(): string {
+    return this.nowFn().toISOString();
+  }
+
+  // ===========================================================================
+  // Principals & Participants
+  // ===========================================================================
+
+  public createPrincipal(rawInput: unknown): {
+    principal: PrincipalRecord;
+    authToken: string;
+    budgetSummary: PrincipalBudgetSummary;
+  } {
+    const parsed = CreatePrincipalRequestSchema.safeParse(rawInput);
+    if (!parsed.success) {
+      throw new LidError('VALIDATION_ERROR', parsed.error.message, 400, {
+        issues: parsed.error.issues,
+      });
+    }
+    const input = parsed.data;
+    const id = input.id ?? `pri_${randomUUID().slice(0, 12)}`;
+    const authToken = generatePrincipalToken();
+    const authTokenHash = hashPrincipalToken(authToken);
+    const nowIso = this.nowIso();
+
+    this.db.transaction(() => {
+      const existing = this.db.sqlite
+        .prepare(`SELECT id FROM principals WHERE id = ?`)
+        .get(id);
+      if (existing) {
+        throw new LidError('CONFLICT', `Principal "${id}" already exists`, 409);
+      }
+
+      this.db.sqlite
+        .prepare(
+          `INSERT INTO principals (id, name, budget_cap_minor, currency, auth_token_hash, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?)`,
+        )
+        .run(id, input.name, input.budgetCapMinor, input.currency, authTokenHash, nowIso, nowIso);
+
+      appendAuditEvent(this.db, {
+        actorType: 'PRINCIPAL',
+        actorId: id,
+        eventType: 'PRINCIPAL_CREATED',
+        details: { budgetCapMinor: input.budgetCapMinor, currency: input.currency },
+        nowIso,
+      });
+    });
+
+    const principal: PrincipalRecord = {
+      id,
+      name: input.name,
+      budgetCapMinor: input.budgetCapMinor,
+      currency: input.currency,
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    };
+
+    return {
+      principal,
+      authToken,
+      budgetSummary: getPrincipalBudgetSummary(this.db, id),
+    };
+  }
+
+  public getPrincipal(principalId: string): {
+    principal: PrincipalRecord;
+    budgetSummary: PrincipalBudgetSummary;
+  } {
+    const row = this.db.sqlite
+      .prepare(
+        `SELECT id, name, budget_cap_minor, currency, created_at, updated_at
+         FROM principals WHERE id = ?`,
+      )
+      .get(principalId) as
+      | {
+          id: string;
+          name: string;
+          budget_cap_minor: number;
+          currency: string;
+          created_at: string;
+          updated_at: string;
+        }
+      | undefined;
+
+    if (!row) {
+      throw new LidError('NOT_FOUND', `Principal "${principalId}" not found`, 404);
+    }
+
+    return {
+      principal: {
+        id: row.id,
+        name: row.name,
+        budgetCapMinor: Number(row.budget_cap_minor),
+        currency: row.currency,
+        createdAt: row.created_at,
+        updatedAt: row.updated_at,
+      },
+      budgetSummary: getPrincipalBudgetSummary(this.db, principalId),
+    };
+  }
+
+  public updatePrincipalBudget(
+    principalId: string,
+    principalAuthToken: string | undefined,
+    rawInput: unknown,
+  ): { principal: PrincipalRecord; budgetSummary: PrincipalBudgetSummary } {
+    this.assertPrincipalAuth(principalId, principalAuthToken, null, null);
+    const parsed = UpdatePrincipalBudgetRequestSchema.safeParse(rawInput);
+    if (!parsed.success) {
+      throw new LidError('VALIDATION_ERROR', parsed.error.message, 400);
+    }
+    const { budgetCapMinor } = parsed.data;
+    const nowIso = this.nowIso();
+
+    this.db.transaction(() => {
+      const summary = getPrincipalBudgetSummary(this.db, principalId);
+      if (budgetCapMinor < summary.committedMinor) {
+        throw new LidError(
+          'BUDGET_EXCEEDED',
+          `Cannot lower budget cap (${budgetCapMinor}) below currently committed escrow (${summary.committedMinor})`,
+          409,
+        );
+      }
+
+      this.db.sqlite
+        .prepare(`UPDATE principals SET budget_cap_minor = ?, updated_at = ? WHERE id = ?`)
+        .run(budgetCapMinor, nowIso, principalId);
+
+      appendAuditEvent(this.db, {
+        actorType: 'PRINCIPAL',
+        actorId: principalId,
+        eventType: 'PRINCIPAL_BUDGET_UPDATED',
+        details: { previousCapMinor: summary.budgetCapMinor, newCapMinor: budgetCapMinor },
+        nowIso,
+      });
+    });
+
+    return this.getPrincipal(principalId);
+  }
+
+  public createParticipant(rawInput: unknown): ParticipantRecord {
+    const parsed = CreateParticipantRequestSchema.safeParse(rawInput);
+    if (!parsed.success) {
+      throw new LidError('VALIDATION_ERROR', parsed.error.message, 400, {
+        issues: parsed.error.issues,
+      });
+    }
+    const input = parsed.data;
+    const id = input.id ?? `par_${randomUUID().slice(0, 12)}`;
+    const nowIso = this.nowIso();
+
+    this.db.transaction(() => {
+      const existing = this.db.sqlite
+        .prepare(`SELECT id FROM participants WHERE id = ?`)
+        .get(id);
+      if (existing) {
+        throw new LidError('CONFLICT', `Participant "${id}" already exists`, 409);
+      }
+
+      this.db.sqlite
+        .prepare(
+          `INSERT INTO participants (id, name, kind, capabilities_json, verified, metadata_json, created_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?)`,
+        )
+        .run(
+          id,
+          input.name,
+          input.kind,
+          JSON.stringify(input.capabilities),
+          input.verified ? 1 : 0,
+          JSON.stringify(input.metadata),
+          nowIso,
+        );
+    });
+
+    return {
+      id,
+      name: input.name,
+      kind: input.kind,
+      capabilities: input.capabilities,
+      verified: input.verified,
+      metadata: input.metadata,
+      createdAt: nowIso,
+    };
+  }
+
+  public getParticipant(participantId: string): ParticipantRecord {
+    const row = this.db.sqlite
+      .prepare(
+        `SELECT id, name, kind, capabilities_json, verified, metadata_json, created_at
+         FROM participants WHERE id = ?`,
+      )
+      .get(participantId) as
+      | {
+          id: string;
+          name: string;
+          kind: ParticipantKind;
+          capabilities_json: string;
+          verified: number;
+          metadata_json: string;
+          created_at: string;
+        }
+      | undefined;
+
+    if (!row) {
+      throw new LidError('NOT_FOUND', `Participant "${participantId}" not found`, 404);
+    }
+
+    return {
+      id: row.id,
+      name: row.name,
+      kind: row.kind,
+      capabilities: JSON.parse(row.capabilities_json) as string[],
+      verified: row.verified === 1,
+      metadata: JSON.parse(row.metadata_json) as Record<string, unknown>,
+      createdAt: row.created_at,
+    };
+  }
+
+  public listParticipants(): ParticipantRecord[] {
+    const rows = this.db.sqlite
+      .prepare(
+        `SELECT id, name, kind, capabilities_json, verified, metadata_json, created_at
+         FROM participants ORDER BY created_at ASC`,
+      )
+      .all() as Array<{
+      id: string;
+      name: string;
+      kind: ParticipantKind;
+      capabilities_json: string;
+      verified: number;
+      metadata_json: string;
+      created_at: string;
+    }>;
+
+    return rows.map((row) => ({
+      id: row.id,
+      name: row.name,
+      kind: row.kind,
+      capabilities: JSON.parse(row.capabilities_json) as string[],
+      verified: row.verified === 1,
+      metadata: JSON.parse(row.metadata_json) as Record<string, unknown>,
+      createdAt: row.created_at,
+    }));
+  }
+
+  // ===========================================================================
+  // Organizations & Role-DAG Compilation
+  // ===========================================================================
+
+  public createOrg(
+    rawInput: unknown,
+    opts: { principalAuthToken?: string; idempotencyKey?: string } = {},
+  ) {
+    const parsed = OrgSpecSchema.safeParse(rawInput);
+    if (!parsed.success) {
+      throw new LidError('VALIDATION_ERROR', parsed.error.message, 400, {
+        issues: parsed.error.issues,
+      });
+    }
+    const spec = parsed.data;
+    const compiled = compileRoleDag(spec);
+    const now = this.now();
+    const nowIso = now.toISOString();
+    const orgExpiresAt = new Date(now.getTime() + spec.ttlSeconds * 1000).toISOString();
+    const orgId = `org_${randomUUID().slice(0, 12)}`;
+
+    const isPrincipalAuthed = this.isValidPrincipalAuth(spec.principalId, opts.principalAuthToken);
+
+    this.db.transaction(() => {
+      const budget = getPrincipalBudgetSummary(this.db, spec.principalId);
+      if (budget.currency !== spec.currency) {
+        throw new LidError(
+          'VALIDATION_ERROR',
+          `Org currency (${spec.currency}) does not match Principal currency (${budget.currency})`,
+          400,
+        );
+      }
+      if (spec.budgetCapMinor > budget.remainingCapMinor) {
+        throw new LidError(
+          'BUDGET_EXCEEDED',
+          `Org budgetCapMinor (${spec.budgetCapMinor}) exceeds Principal remaining cap (${budget.remainingCapMinor})`,
+          409,
+          {
+            requestedMinor: spec.budgetCapMinor,
+            remainingCapMinor: budget.remainingCapMinor,
+            principalBudgetCapMinor: budget.budgetCapMinor,
+          },
+        );
+      }
+
+      this.db.sqlite
+        .prepare(
+          `INSERT INTO organizations (
+            id, principal_id, title, description, currency, budget_cap_minor,
+            status, auto_close_on_complete, principal_private_notes, dag_order_json,
+            ttl_seconds, expires_at, closed_at, created_at, updated_at
+          ) VALUES (?, ?, ?, ?, ?, ?, 'ACTIVE', ?, ?, ?, ?, ?, NULL, ?, ?)`,
+        )
+        .run(
+          orgId,
+          spec.principalId,
+          spec.title,
+          spec.description,
+          spec.currency,
+          spec.budgetCapMinor,
+          spec.autoCloseOnComplete ? 1 : 0,
+          spec.principalPrivateNotes ?? null,
+          JSON.stringify(compiled.topologicalOrder),
+          spec.ttlSeconds,
+          orgExpiresAt,
+          nowIso,
+          nowIso,
+        );
+
+      for (const slug of compiled.topologicalOrder) {
+        const role = compiled.rolesBySlug.get(slug)!;
+        const roleId = `rol_${randomUUID().slice(0, 12)}`;
+        const taskId = `tsk_${randomUUID().slice(0, 12)}`;
+        const depth = compiled.depthByRole[slug] ?? 0;
+
+        this.db.sqlite
+          .prepare(
+            `INSERT INTO roles (
+              id, org_id, slug, title, description, participant_kind,
+              required_capabilities_json, depends_on_json, dag_depth,
+              budget_minor, claim_ttl_seconds, task_payload_json,
+              acceptance_spec_json, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          )
+          .run(
+            roleId,
+            orgId,
+            role.slug,
+            role.title,
+            role.description,
+            role.participantKind,
+            JSON.stringify(role.requiredCapabilities),
+            JSON.stringify(role.dependsOn),
+            depth,
+            role.budgetMinor,
+            role.claimTtlSeconds,
+            JSON.stringify(role.taskPayload),
+            JSON.stringify(role.acceptance),
+            nowIso,
+          );
+
+        const initialStatus: TaskStatus = role.dependsOn.length === 0 ? 'OPEN' : 'BLOCKED';
+        const needsOtp = Boolean(role.acceptance.geoOtp?.requireOtp);
+        const otpCode = needsOtp ? generateOtpCode() : null;
+        const otpSalt = needsOtp ? randomBytes(16).toString('hex') : null;
+        const otpHash = needsOtp && otpCode && otpSalt ? hashOtp(otpCode, otpSalt) : null;
+        const workerLinkToken = generateWorkerLinkToken();
+
+        this.db.sqlite
+          .prepare(
+            `INSERT INTO tasks (
+              id, org_id, role_id, role_slug, status, payout_minor, currency,
+              scoped_input_json, upstream_artifacts_json,
+              otp_salt, otp_hash, otp_principal_plaintext, worker_link_token,
+              active_claim_id, approved_submission_id, expires_at, completed_at,
+              created_at, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, '[]', ?, ?, ?, ?, NULL, NULL, ?, NULL, ?, ?)`,
+          )
+          .run(
+            taskId,
+            orgId,
+            roleId,
+            role.slug,
+            initialStatus,
+            role.budgetMinor,
+            spec.currency,
+            JSON.stringify(role.taskPayload),
+            otpSalt,
+            otpHash,
+            otpCode,
+            workerLinkToken,
+            orgExpiresAt,
+            nowIso,
+            nowIso,
+          );
+      }
+
+      // Lock org escrow cap atomically
+      recordLedgerEntryTx(this.db, {
+        orgId,
+        entryType: 'LOCK',
+        amountMinor: spec.budgetCapMinor,
+        currency: spec.currency,
+        idempotencyKey: opts.idempotencyKey ?? `lock:${orgId}`,
+        actorType: 'PRINCIPAL',
+        actorId: spec.principalId,
+        reason: `Locked escrow cap for organization "${spec.title}"`,
+        nowIso,
+      });
+
+      appendAuditEvent(this.db, {
+        orgId,
+        actorType: isPrincipalAuthed ? 'PRINCIPAL' : 'AGENT_ORCHESTRATOR',
+        actorId: spec.principalId,
+        eventType: 'ORG_CREATED',
+        details: {
+          title: spec.title,
+          budgetCapMinor: spec.budgetCapMinor,
+          totalRoleBudgetMinor: compiled.totalRoleBudgetMinor,
+          contingencyMinor: compiled.contingencyMinor,
+          dagOrder: compiled.topologicalOrder,
+          expiresAt: orgExpiresAt,
+        },
+        nowIso,
+      });
+    });
+
+    return this.getOrg(orgId, { principalAuthToken: opts.principalAuthToken });
+  }
+
+  public listOrgs(filters: { principalId?: string; status?: OrgStatus } = {}) {
+    this.runMaintenanceSweep();
+
+    const clauses: string[] = [];
+    const args: unknown[] = [];
+    if (filters.principalId) {
+      clauses.push('principal_id = ?');
+      args.push(filters.principalId);
+    }
+    if (filters.status) {
+      clauses.push('status = ?');
+      args.push(filters.status);
+    }
+    const where = clauses.length > 0 ? `WHERE ${clauses.join(' AND ')}` : '';
+
+    const rows = this.db.sqlite
+      .prepare(
+        `SELECT id, principal_id, title, description, currency, budget_cap_minor,
+                status, auto_close_on_complete, dag_order_json, ttl_seconds,
+                expires_at, closed_at, created_at, updated_at
+         FROM organizations
+         ${where}
+         ORDER BY created_at DESC`,
+      )
+      .all(...args) as Array<{
+      id: string;
+      principal_id: string;
+      title: string;
+      description: string;
+      currency: string;
+      budget_cap_minor: number;
+      status: OrgStatus;
+      auto_close_on_complete: number;
+      dag_order_json: string;
+      ttl_seconds: number;
+      expires_at: string;
+      closed_at: string | null;
+      created_at: string;
+      updated_at: string;
+    }>;
+
+    return rows.map((r) => ({
+      id: r.id,
+      principalId: r.principal_id,
+      title: r.title,
+      description: r.description,
+      currency: r.currency,
+      budgetCapMinor: Number(r.budget_cap_minor),
+      status: r.status,
+      autoCloseOnComplete: r.auto_close_on_complete === 1,
+      dagOrder: JSON.parse(r.dag_order_json) as string[],
+      ttlSeconds: r.ttl_seconds,
+      expiresAt: r.expires_at,
+      closedAt: r.closed_at,
+      createdAt: r.created_at,
+      updatedAt: r.updated_at,
+      balances: getOrgEscrowBalances(this.db, r.id),
+    }));
+  }
+
+  public getOrg(orgId: string, opts: { principalAuthToken?: string } = {}) {
+    this.runMaintenanceSweep();
+
+    const org = this.db.sqlite
+      .prepare(
+        `SELECT id, principal_id, title, description, currency, budget_cap_minor,
+                status, auto_close_on_complete, principal_private_notes, dag_order_json,
+                ttl_seconds, expires_at, closed_at, created_at, updated_at
+         FROM organizations WHERE id = ?`,
+      )
+      .get(orgId) as
+      | {
+          id: string;
+          principal_id: string;
+          title: string;
+          description: string;
+          currency: string;
+          budget_cap_minor: number;
+          status: OrgStatus;
+          auto_close_on_complete: number;
+          principal_private_notes: string | null;
+          dag_order_json: string;
+          ttl_seconds: number;
+          expires_at: string;
+          closed_at: string | null;
+          created_at: string;
+          updated_at: string;
+        }
+      | undefined;
+
+    if (!org) {
+      throw new LidError('NOT_FOUND', `Organization "${orgId}" not found`, 404);
+    }
+
+    const isPrincipalView = this.isValidPrincipalAuth(org.principal_id, opts.principalAuthToken);
+
+    const roleRows = this.db.sqlite
+      .prepare(
+        `SELECT r.id, r.slug, r.title, r.description, r.participant_kind,
+                r.required_capabilities_json, r.depends_on_json, r.dag_depth,
+                r.budget_minor, r.claim_ttl_seconds, r.acceptance_spec_json,
+                t.id AS task_id, t.status AS task_status, t.payout_minor,
+                t.worker_link_token, t.active_claim_id, t.approved_submission_id,
+                t.otp_principal_plaintext, t.expires_at AS task_expires_at,
+                t.completed_at AS task_completed_at, t.created_at AS task_created_at,
+                t.updated_at AS task_updated_at
+         FROM roles r
+         INNER JOIN tasks t ON t.role_id = r.id
+         WHERE r.org_id = ?
+         ORDER BY r.dag_depth ASC, r.rowid ASC`,
+      )
+      .all(orgId) as Array<{
+      id: string;
+      slug: string;
+      title: string;
+      description: string;
+      participant_kind: ParticipantKind;
+      required_capabilities_json: string;
+      depends_on_json: string;
+      dag_depth: number;
+      budget_minor: number;
+      claim_ttl_seconds: number;
+      acceptance_spec_json: string;
+      task_id: string;
+      task_status: TaskStatus;
+      payout_minor: number;
+      worker_link_token: string | null;
+      active_claim_id: string | null;
+      approved_submission_id: string | null;
+      otp_principal_plaintext: string | null;
+      task_expires_at: string;
+      task_completed_at: string | null;
+      task_created_at: string;
+      task_updated_at: string;
+    }>;
+
+    const tasks = roleRows.map((row) => {
+      const base = {
+        id: row.task_id,
+        orgId: org.id,
+        roleId: row.id,
+        roleSlug: row.slug,
+        title: row.title,
+        description: row.description,
+        participantKind: row.participant_kind,
+        requiredCapabilities: JSON.parse(row.required_capabilities_json) as string[],
+        dependsOn: JSON.parse(row.depends_on_json) as string[],
+        dagDepth: row.dag_depth,
+        status: row.task_status,
+        payoutMinor: Number(row.payout_minor),
+        currency: org.currency,
+        claimTtlSeconds: row.claim_ttl_seconds,
+        acceptance: JSON.parse(row.acceptance_spec_json) as AcceptanceSpec,
+        activeClaimId: row.active_claim_id,
+        approvedSubmissionId: row.approved_submission_id,
+        expiresAt: row.task_expires_at,
+        completedAt: row.task_completed_at,
+        createdAt: row.task_created_at,
+        updatedAt: row.task_updated_at,
+      };
+
+      if (isPrincipalView) {
+        return {
+          ...base,
+          workerLinkToken: row.worker_link_token,
+          principalOtpCode: row.otp_principal_plaintext,
+          submissions: this.listTaskSubmissions(row.task_id),
+        };
+      }
+      // Scoped non-principal summary: NO OTP plaintext, NO workerLinkToken, NO raw submissions
+      return base;
+    });
+
+    const balances = getOrgEscrowBalances(this.db, orgId);
+    const ledger = listOrgLedgerEntries(this.db, orgId);
+    const auditEvents = listAuditEvents(this.db, orgId);
+
+    return {
+      id: org.id,
+      principalId: org.principal_id,
+      title: org.title,
+      description: org.description,
+      currency: org.currency,
+      budgetCapMinor: Number(org.budget_cap_minor),
+      status: org.status,
+      autoCloseOnComplete: org.auto_close_on_complete === 1,
+      dagOrder: JSON.parse(org.dag_order_json) as string[],
+      ttlSeconds: org.ttl_seconds,
+      expiresAt: org.expires_at,
+      closedAt: org.closed_at,
+      createdAt: org.created_at,
+      updatedAt: org.updated_at,
+      ...(isPrincipalView
+        ? {
+            principalPrivateNotes: org.principal_private_notes,
+            pendingApprovals: tasks
+              .filter((t) => t.status === 'AWAITING_PRINCIPAL_APPROVAL')
+              .map((t) => ({
+                taskId: t.id,
+                roleSlug: t.roleSlug,
+                title: t.title,
+                payoutMinor: t.payoutMinor,
+                holdbackBps: t.acceptance.holdback?.bps ?? 0,
+                submissions: ('submissions' in t ? t.submissions : []) as SubmissionView[],
+              })),
+          }
+        : {}),
+      tasks,
+      balances,
+      ledger,
+      auditEvents,
+    };
+  }
+
+  public getOrgLedger(orgId: string): {
+    balances: OrgEscrowBalances;
+    entries: LedgerEntryRecord[];
+  } {
+    this.runMaintenanceSweep();
+    return {
+      balances: getOrgEscrowBalances(this.db, orgId),
+      entries: listOrgLedgerEntries(this.db, orgId),
+    };
+  }
+
+  public getOrgAudit(orgId: string): AuditEventRow[] {
+    const org = this.db.sqlite
+      .prepare(`SELECT id FROM organizations WHERE id = ?`)
+      .get(orgId);
+    if (!org) {
+      throw new LidError('NOT_FOUND', `Organization "${orgId}" not found`, 404);
+    }
+    return listAuditEvents(this.db, orgId);
+  }
+
+  // ===========================================================================
+  // Open Task Discovery & Scoped Per-Task Context (Safety Invariant #3)
+  // ===========================================================================
+
+  public listOpenTasks(
+    filters: {
+      capability?: string;
+      participantKind?: ParticipantKind;
+      orgId?: string;
+      roleSlug?: string;
+    } = {},
+  ): TaskSpec[] {
+    this.runMaintenanceSweep();
+
+    const clauses = [`t.status = 'OPEN'`, `o.status = 'ACTIVE'`];
+    const args: unknown[] = [];
+
+    if (filters.participantKind) {
+      clauses.push('r.participant_kind = ?');
+      args.push(filters.participantKind);
+    }
+    if (filters.orgId) {
+      clauses.push('t.org_id = ?');
+      args.push(filters.orgId);
+    }
+    if (filters.roleSlug) {
+      clauses.push('t.role_slug = ?');
+      args.push(filters.roleSlug);
+    }
+
+    const rows = this.db.sqlite
+      .prepare(
+        `SELECT t.id, t.org_id, t.role_id, t.role_slug, t.status, t.payout_minor, t.currency,
+                t.scoped_input_json, t.upstream_artifacts_json, t.expires_at,
+                t.created_at, t.updated_at,
+                r.title, r.description, r.participant_kind, r.required_capabilities_json,
+                r.depends_on_json, r.claim_ttl_seconds, r.acceptance_spec_json
+         FROM tasks t
+         INNER JOIN roles r ON r.id = t.role_id
+         INNER JOIN organizations o ON o.id = t.org_id
+         WHERE ${clauses.join(' AND ')}
+         ORDER BY t.created_at ASC`,
+      )
+      .all(...args) as Array<{
+      id: string;
+      org_id: string;
+      role_id: string;
+      role_slug: string;
+      status: TaskStatus;
+      payout_minor: number;
+      currency: string;
+      scoped_input_json: string;
+      upstream_artifacts_json: string;
+      expires_at: string;
+      created_at: string;
+      updated_at: string;
+      title: string;
+      description: string;
+      participant_kind: ParticipantKind;
+      required_capabilities_json: string;
+      depends_on_json: string;
+      claim_ttl_seconds: number;
+      acceptance_spec_json: string;
+    }>;
+
+    let tasks: TaskSpec[] = rows.map((row) => ({
+      id: row.id,
+      orgId: row.org_id,
+      roleId: row.role_id,
+      roleSlug: row.role_slug,
+      title: row.title,
+      description: row.description,
+      participantKind: row.participant_kind,
+      requiredCapabilities: JSON.parse(row.required_capabilities_json) as string[],
+      status: row.status,
+      payoutMinor: Number(row.payout_minor),
+      currency: row.currency,
+      claimTtlSeconds: row.claim_ttl_seconds,
+      dependsOnRoleSlugs: JSON.parse(row.depends_on_json) as string[],
+      scopedInput: JSON.parse(row.scoped_input_json) as Record<string, unknown>,
+      upstreamArtifacts: JSON.parse(row.upstream_artifacts_json) as UntrustedUpstreamArtifact[],
+      acceptance: JSON.parse(row.acceptance_spec_json) as AcceptanceSpec,
+      createdAt: row.created_at,
+      updatedAt: row.updated_at,
+      expiresAt: row.expires_at,
+    }));
+
+    if (filters.capability) {
+      const cap = filters.capability;
+      tasks = tasks.filter((t) => t.requiredCapabilities.includes(cap));
+    }
+
+    return tasks;
+  }
+
+  public getScopedTask(taskId: string): TaskSpec & {
+    activeClaim: {
+      id: string;
+      participantId: string;
+      status: string;
+      claimedAt: string;
+      expiresAt: string;
+    } | null;
+  } {
+    this.runMaintenanceSweep();
+
+    const row = this.db.sqlite
+      .prepare(
+        `SELECT t.id, t.org_id, t.role_id, t.role_slug, t.status, t.payout_minor, t.currency,
+                t.scoped_input_json, t.upstream_artifacts_json, t.active_claim_id,
+                t.expires_at, t.created_at, t.updated_at,
+                r.title, r.description, r.participant_kind, r.required_capabilities_json,
+                r.depends_on_json, r.claim_ttl_seconds, r.acceptance_spec_json
+         FROM tasks t
+         INNER JOIN roles r ON r.id = t.role_id
+         WHERE t.id = ?`,
+      )
+      .get(taskId) as
+      | {
+          id: string;
+          org_id: string;
+          role_id: string;
+          role_slug: string;
+          status: TaskStatus;
+          payout_minor: number;
+          currency: string;
+          scoped_input_json: string;
+          upstream_artifacts_json: string;
+          active_claim_id: string | null;
+          expires_at: string;
+          created_at: string;
+          updated_at: string;
+          title: string;
+          description: string;
+          participant_kind: ParticipantKind;
+          required_capabilities_json: string;
+          depends_on_json: string;
+          claim_ttl_seconds: number;
+          acceptance_spec_json: string;
+        }
+      | undefined;
+
+    if (!row) {
+      throw new LidError('NOT_FOUND', `Task "${taskId}" not found`, 404);
+    }
+
+    const activeClaim = row.active_claim_id
+      ? (this.db.sqlite
+          .prepare(
+            `SELECT id, participant_id, status, claimed_at, expires_at
+             FROM claims WHERE id = ?`,
+          )
+          .get(row.active_claim_id) as
+          | {
+              id: string;
+              participant_id: string;
+              status: string;
+              claimed_at: string;
+              expires_at: string;
+            }
+          | undefined)
+      : undefined;
+
+    return {
+      id: row.id,
+      orgId: row.org_id,
+      roleId: row.role_id,
+      roleSlug: row.role_slug,
+      title: row.title,
+      description: row.description,
+      participantKind: row.participant_kind,
+      requiredCapabilities: JSON.parse(row.required_capabilities_json) as string[],
+      status: row.status,
+      payoutMinor: Number(row.payout_minor),
+      currency: row.currency,
+      claimTtlSeconds: row.claim_ttl_seconds,
+      dependsOnRoleSlugs: JSON.parse(row.depends_on_json) as string[],
+      scopedInput: JSON.parse(row.scoped_input_json) as Record<string, unknown>,
+      upstreamArtifacts: JSON.parse(row.upstream_artifacts_json) as UntrustedUpstreamArtifact[],
+      acceptance: JSON.parse(row.acceptance_spec_json) as AcceptanceSpec,
+      createdAt: row.created_at,
+      updatedAt: row.updated_at,
+      expiresAt: row.expires_at,
+      activeClaim: activeClaim
+        ? {
+            id: activeClaim.id,
+            participantId: activeClaim.participant_id,
+            status: activeClaim.status,
+            claimedAt: activeClaim.claimed_at,
+            expiresAt: activeClaim.expires_at,
+          }
+        : null,
+    };
+  }
+
+  public getTaskByWorkerLinkToken(token: string) {
+    const row = this.db.sqlite
+      .prepare(`SELECT id FROM tasks WHERE worker_link_token = ?`)
+      .get(token) as { id: string } | undefined;
+
+    if (!row) {
+      throw new LidError('NOT_FOUND', 'Worker task link token is invalid or expired', 404);
+    }
+    return this.getScopedTask(row.id);
+  }
+
+  // ===========================================================================
+  // Claims with Hard TTL
+  // ===========================================================================
+
+  public claimTask(taskId: string, rawInput: unknown) {
+    const parsed = ClaimTaskRequestSchema.safeParse(rawInput);
+    if (!parsed.success) {
+      throw new LidError('VALIDATION_ERROR', parsed.error.message, 400);
+    }
+    const input = parsed.data;
+    const now = this.now();
+    const nowIso = now.toISOString();
+
+    return this.db.transaction(() => {
+      this.sweepExpiredTx(nowIso);
+
+      if (input.idempotencyKey) {
+        const existingClaim = this.db.sqlite
+          .prepare(
+            `SELECT id, task_id, org_id, participant_id, status, claimed_at, expires_at
+             FROM claims WHERE idempotency_key = ?`,
+          )
+          .get(input.idempotencyKey) as
+          | {
+              id: string;
+              task_id: string;
+              org_id: string;
+              participant_id: string;
+              status: string;
+              claimed_at: string;
+              expires_at: string;
+            }
+          | undefined;
+        if (existingClaim) {
+          if (existingClaim.task_id !== taskId || existingClaim.participant_id !== input.participantId) {
+            throw new LidError(
+              'IDEMPOTENCY_CONFLICT',
+              `Claim idempotencyKey "${input.idempotencyKey}" already used for another task or participant`,
+              409,
+            );
+          }
+          return {
+            claim: {
+              id: existingClaim.id,
+              taskId: existingClaim.task_id,
+              orgId: existingClaim.org_id,
+              participantId: existingClaim.participant_id,
+              status: existingClaim.status,
+              claimedAt: existingClaim.claimed_at,
+              expiresAt: existingClaim.expires_at,
+            },
+            task: this.getScopedTaskNoSweep(taskId),
+            replayed: true,
+          };
+        }
+      }
+
+      const taskRow = this.db.sqlite
+        .prepare(
+          `SELECT t.id, t.org_id, t.status, t.expires_at,
+                  o.status AS org_status, o.expires_at AS org_expires_at,
+                  r.participant_kind, r.required_capabilities_json, r.claim_ttl_seconds
+           FROM tasks t
+           INNER JOIN organizations o ON o.id = t.org_id
+           INNER JOIN roles r ON r.id = t.role_id
+           WHERE t.id = ?`,
+        )
+        .get(taskId) as
+        | {
+            id: string;
+            org_id: string;
+            status: TaskStatus;
+            expires_at: string;
+            org_status: OrgStatus;
+            org_expires_at: string;
+            participant_kind: ParticipantKind;
+            required_capabilities_json: string;
+            claim_ttl_seconds: number;
+          }
+        | undefined;
+
+      if (!taskRow) {
+        throw new LidError('NOT_FOUND', `Task "${taskId}" not found`, 404);
+      }
+      if (taskRow.org_status !== 'ACTIVE' || taskRow.org_expires_at <= nowIso) {
+        throw new LidError('ORG_NOT_ACTIVE', `Organization "${taskRow.org_id}" is not active`, 409);
+      }
+      if (taskRow.status !== 'OPEN') {
+        throw new LidError(
+          'TASK_NOT_OPEN',
+          `Task "${taskId}" is currently "${taskRow.status}" and cannot be claimed`,
+          409,
+          { status: taskRow.status },
+        );
+      }
+
+      const participant = this.getParticipant(input.participantId);
+      if (participant.kind !== taskRow.participant_kind) {
+        throw new LidError(
+          'FORBIDDEN',
+          `Task requires participant kind "${taskRow.participant_kind}", but participant "${participant.id}" is "${participant.kind}"`,
+          403,
+        );
+      }
+      const requiredCaps = JSON.parse(taskRow.required_capabilities_json) as string[];
+      const missingCaps = requiredCaps.filter((c) => !participant.capabilities.includes(c));
+      if (missingCaps.length > 0) {
+        throw new LidError(
+          'FORBIDDEN',
+          `Participant "${participant.id}" is missing required capabilities: ${missingCaps.join(', ')}`,
+          403,
+          { missingCapabilities: missingCaps },
+        );
+      }
+
+      const rawClaimExpiryMs = now.getTime() + taskRow.claim_ttl_seconds * 1000;
+      const orgExpiryMs = Date.parse(taskRow.org_expires_at);
+      const claimExpiresAt = new Date(Math.min(rawClaimExpiryMs, orgExpiryMs)).toISOString();
+      const claimId = `clm_${randomUUID().slice(0, 12)}`;
+
+      this.db.sqlite
+        .prepare(
+          `INSERT INTO claims (id, task_id, org_id, participant_id, status, idempotency_key, claimed_at, expires_at, released_at)
+           VALUES (?, ?, ?, ?, 'ACTIVE', ?, ?, ?, NULL)`,
+        )
+        .run(
+          claimId,
+          taskId,
+          taskRow.org_id,
+          participant.id,
+          input.idempotencyKey ?? null,
+          nowIso,
+          claimExpiresAt,
+        );
+
+      this.db.sqlite
+        .prepare(
+          `UPDATE tasks SET status = 'CLAIMED', active_claim_id = ?, updated_at = ? WHERE id = ?`,
+        )
+        .run(claimId, nowIso, taskId);
+
+      appendAuditEvent(this.db, {
+        orgId: taskRow.org_id,
+        taskId,
+        actorType: participant.kind,
+        actorId: participant.id,
+        eventType: 'TASK_CLAIMED',
+        details: { claimId, expiresAt: claimExpiresAt },
+        nowIso,
+      });
+
+      return {
+        claim: {
+          id: claimId,
+          taskId,
+          orgId: taskRow.org_id,
+          participantId: participant.id,
+          status: 'ACTIVE',
+          claimedAt: nowIso,
+          expiresAt: claimExpiresAt,
+        },
+        task: this.getScopedTaskNoSweep(taskId),
+        replayed: false,
+      };
+    });
+  }
+
+  public releaseClaim(claimId: string, participantId: string) {
+    const nowIso = this.nowIso();
+    return this.db.transaction(() => {
+      const claim = this.db.sqlite
+        .prepare(
+          `SELECT id, task_id, org_id, participant_id, status FROM claims WHERE id = ?`,
+        )
+        .get(claimId) as
+        | { id: string; task_id: string; org_id: string; participant_id: string; status: string }
+        | undefined;
+
+      if (!claim) {
+        throw new LidError('NOT_FOUND', `Claim "${claimId}" not found`, 404);
+      }
+      if (claim.participant_id !== participantId) {
+        throw new LidError('FORBIDDEN', 'Only the claiming participant can release this claim', 403);
+      }
+      if (claim.status !== 'ACTIVE') {
+        throw new LidError('CONFLICT', `Claim "${claimId}" is already "${claim.status}"`, 409);
+      }
+
+      this.db.sqlite
+        .prepare(`UPDATE claims SET status = 'RELEASED', released_at = ? WHERE id = ?`)
+        .run(nowIso, claimId);
+
+      this.db.sqlite
+        .prepare(
+          `UPDATE tasks SET status = 'OPEN', active_claim_id = NULL, updated_at = ?
+           WHERE id = ? AND active_claim_id = ? AND status = 'CLAIMED'`,
+        )
+        .run(nowIso, claim.task_id, claimId);
+
+      appendAuditEvent(this.db, {
+        orgId: claim.org_id,
+        taskId: claim.task_id,
+        actorType: 'PARTICIPANT',
+        actorId: participantId,
+        eventType: 'CLAIM_RELEASED',
+        details: { claimId },
+        nowIso,
+      });
+
+      return { claimId, status: 'RELEASED', taskId: claim.task_id };
+    });
+  }
+
+  // ===========================================================================
+  // Quarantined Submissions & Deterministic Verification Gates
+  // ===========================================================================
+
+  public submitTask(taskId: string, rawInput: unknown) {
+    const parsed = SubmitTaskRequestSchema.safeParse(rawInput);
+    if (!parsed.success) {
+      throw new LidError('VALIDATION_ERROR', parsed.error.message, 400, {
+        issues: parsed.error.issues,
+      });
+    }
+    const input = parsed.data;
+    const now = this.now();
+    const nowIso = now.toISOString();
+
+    return this.db.transaction(() => {
+      this.sweepExpiredTx(nowIso);
+
+      if (input.idempotencyKey) {
+        const existingSub = this.db.sqlite
+          .prepare(
+            `SELECT id, task_id, org_id, claim_id, participant_id, status,
+                    untrusted_payload_json, proof_metadata_json, content_hash,
+                    quarantine_flags_json, gate_result_json, submitted_at, decided_at
+             FROM submissions WHERE idempotency_key = ?`,
+          )
+          .get(input.idempotencyKey) as
+          | {
+              id: string;
+              task_id: string;
+              org_id: string;
+              claim_id: string;
+              participant_id: string;
+              status: string;
+              untrusted_payload_json: string;
+              proof_metadata_json: string;
+              content_hash: string;
+              quarantine_flags_json: string;
+              gate_result_json: string;
+              submitted_at: string;
+              decided_at: string | null;
+            }
+          | undefined;
+
+        if (existingSub) {
+          if (
+            existingSub.task_id !== taskId ||
+            existingSub.participant_id !== input.participantId
+          ) {
+            throw new LidError(
+              'IDEMPOTENCY_CONFLICT',
+              `Submission idempotencyKey "${input.idempotencyKey}" already used`,
+              409,
+            );
+          }
+          return {
+            submission: this.mapSubmissionRow(existingSub),
+            ledgerEntries: [] as LedgerEntryRecord[],
+            unlockedTaskIds: [] as string[],
+            replayed: true,
+          };
+        }
+      }
+
+      const taskRow = this.db.sqlite
+        .prepare(
+          `SELECT t.id, t.org_id, t.role_id, t.role_slug, t.status, t.payout_minor, t.currency,
+                  t.otp_salt, t.otp_hash, t.active_claim_id,
+                  o.status AS org_status, o.expires_at AS org_expires_at,
+                  r.acceptance_spec_json
+           FROM tasks t
+           INNER JOIN organizations o ON o.id = t.org_id
+           INNER JOIN roles r ON r.id = t.role_id
+           WHERE t.id = ?`,
+        )
+        .get(taskId) as
+        | {
+            id: string;
+            org_id: string;
+            role_id: string;
+            role_slug: string;
+            status: TaskStatus;
+            payout_minor: number;
+            currency: string;
+            otp_salt: string | null;
+            otp_hash: string | null;
+            active_claim_id: string | null;
+            org_status: OrgStatus;
+            org_expires_at: string;
+            acceptance_spec_json: string;
+          }
+        | undefined;
+
+      if (!taskRow) {
+        throw new LidError('NOT_FOUND', `Task "${taskId}" not found`, 404);
+      }
+      if (taskRow.org_status !== 'ACTIVE' || taskRow.org_expires_at <= nowIso) {
+        throw new LidError('ORG_NOT_ACTIVE', `Organization "${taskRow.org_id}" is not active`, 409);
+      }
+      if (taskRow.status !== 'CLAIMED' || !taskRow.active_claim_id) {
+        throw new LidError(
+          'TASK_NOT_CLAIMED',
+          `Task "${taskId}" must be CLAIMED before submission (current status: ${taskRow.status})`,
+          409,
+        );
+      }
+
+      const claim = this.db.sqlite
+        .prepare(
+          `SELECT id, participant_id, status, expires_at FROM claims WHERE id = ?`,
+        )
+        .get(taskRow.active_claim_id) as
+        | { id: string; participant_id: string; status: string; expires_at: string }
+        | undefined;
+
+      if (!claim || claim.status !== 'ACTIVE') {
+        throw new LidError('CLAIM_EXPIRED', 'Active claim no longer exists or has expired', 409);
+      }
+      if (input.claimId && input.claimId !== claim.id) {
+        throw new LidError('FORBIDDEN', 'Provided claimId does not match the active claim', 403);
+      }
+      if (claim.participant_id !== input.participantId) {
+        throw new LidError(
+          'FORBIDDEN',
+          `Participant "${input.participantId}" does not hold the active claim on task "${taskId}"`,
+          403,
+        );
+      }
+      if (claim.expires_at <= nowIso) {
+        throw new LidError('CLAIM_EXPIRED', 'Claim TTL has expired; task has been reopened', 409);
+      }
+
+      const acceptance = JSON.parse(taskRow.acceptance_spec_json) as AcceptanceSpec;
+
+      // Safety Invariant #2: Quarantine & inspect untrusted payload
+      const quarantine = inspectUntrustedSubmission(input.payload, input.proofMetadata);
+      const submissionId = `sub_${randomUUID().slice(0, 12)}`;
+
+      if (quarantine.isSuspicious) {
+        appendAuditEvent(this.db, {
+          orgId: taskRow.org_id,
+          taskId,
+          actorType: 'PARTICIPANT',
+          actorId: input.participantId,
+          eventType: 'SUBMISSION_INJECTION_DETECTED',
+          severity: 'SECURITY_ALERT',
+          details: {
+            submissionId,
+            contentHash: quarantine.contentHash,
+            flags: quarantine.flags,
+            smuggledControlKeys: quarantine.smuggledControlKeys,
+          },
+          nowIso,
+        });
+      }
+
+      // Evaluate deterministic verification gates (ZERO LLM decisions)
+      const gateResult = evaluateDeterministicGates({
+        acceptance,
+        payload: input.payload,
+        proofMetadata: input.proofMetadata,
+        quarantine,
+        otpSalt: taskRow.otp_salt,
+        otpHash: taskRow.otp_hash,
+        now,
+      });
+
+      const submissionStatus =
+        gateResult.decision === 'REJECTED'
+          ? 'REJECTED'
+          : gateResult.decision === 'AWAITING_PRINCIPAL_APPROVAL'
+            ? 'AWAITING_PRINCIPAL_APPROVAL'
+            : 'VERIFIED';
+
+      const decidedAt = gateResult.decision === 'AWAITING_PRINCIPAL_APPROVAL' ? null : nowIso;
+
+      this.db.sqlite
+        .prepare(
+          `INSERT INTO submissions (
+            id, task_id, org_id, claim_id, participant_id, status,
+            untrusted_payload_json, proof_metadata_json, content_hash,
+            quarantine_flags_json, gate_result_json, idempotency_key,
+            submitted_at, decided_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        )
+        .run(
+          submissionId,
+          taskId,
+          taskRow.org_id,
+          claim.id,
+          input.participantId,
+          submissionStatus,
+          JSON.stringify(input.payload),
+          JSON.stringify(input.proofMetadata),
+          quarantine.contentHash,
+          JSON.stringify(quarantine.flags),
+          JSON.stringify(gateResult),
+          input.idempotencyKey ?? null,
+          nowIso,
+          decidedAt,
+        );
+
+      const ledgerEntries: LedgerEntryRecord[] = [];
+      let unlockedTaskIds: string[] = [];
+
+      if (gateResult.decision === 'REJECTED') {
+        appendAuditEvent(this.db, {
+          orgId: taskRow.org_id,
+          taskId,
+          actorType: 'DETERMINISTIC_GATE',
+          actorId: 'gate_engine',
+          eventType: 'SUBMISSION_REJECTED',
+          severity: quarantine.isSuspicious ? 'SECURITY_ALERT' : 'WARN',
+          details: {
+            submissionId,
+            participantId: input.participantId,
+            failedGates: gateResult.checks.filter((c) => !c.passed),
+          },
+          nowIso,
+        });
+      } else if (gateResult.decision === 'AWAITING_PRINCIPAL_APPROVAL') {
+        this.db.sqlite
+          .prepare(
+            `UPDATE tasks SET status = 'AWAITING_PRINCIPAL_APPROVAL', updated_at = ? WHERE id = ?`,
+          )
+          .run(nowIso, taskId);
+
+        appendAuditEvent(this.db, {
+          orgId: taskRow.org_id,
+          taskId,
+          actorType: 'DETERMINISTIC_GATE',
+          actorId: 'gate_engine',
+          eventType: 'SUBMISSION_AWAITING_PRINCIPAL_APPROVAL',
+          details: { submissionId, participantId: input.participantId },
+          nowIso,
+        });
+      } else {
+        // VERIFIED_AUTO_RELEASE (all deterministic gates passed, requirePrincipalApproval === false)
+        const settled = this.settleCompletedTaskTx({
+          orgId: taskRow.org_id,
+          taskId,
+          roleSlug: taskRow.role_slug,
+          claimId: claim.id,
+          submissionId,
+          participantId: input.participantId,
+          payoutMinor: Number(taskRow.payout_minor),
+          currency: taskRow.currency,
+          acceptance,
+          rawPayload: input.payload,
+          contentHash: quarantine.contentHash,
+          actorType: 'DETERMINISTIC_GATE',
+          actorId: 'gate_engine',
+          reason: `Deterministic verification gates passed for role "${taskRow.role_slug}"`,
+          now,
+        });
+        ledgerEntries.push(...settled.ledgerEntries);
+        unlockedTaskIds = settled.unlockedTaskIds;
+      }
+
+      const submissionRow = this.db.sqlite
+        .prepare(
+          `SELECT id, task_id, org_id, claim_id, participant_id, status,
+                  untrusted_payload_json, proof_metadata_json, content_hash,
+                  quarantine_flags_json, gate_result_json, submitted_at, decided_at
+           FROM submissions WHERE id = ?`,
+        )
+        .get(submissionId) as {
+        id: string;
+        task_id: string;
+        org_id: string;
+        claim_id: string;
+        participant_id: string;
+        status: string;
+        untrusted_payload_json: string;
+        proof_metadata_json: string;
+        content_hash: string;
+        quarantine_flags_json: string;
+        gate_result_json: string;
+        submitted_at: string;
+        decided_at: string | null;
+      };
+
+      return {
+        submission: this.mapSubmissionRow(submissionRow),
+        ledgerEntries,
+        unlockedTaskIds,
+        replayed: false,
+      };
+    });
+  }
+
+  // ===========================================================================
+  // Principal 1-Tap Approval, Rejection, Dispute & Org Close
+  // ===========================================================================
+
+  public approveTask(
+    taskId: string,
+    principalAuthToken: string | undefined,
+    rawInput: unknown = {},
+  ) {
+    const parsed = ApproveTaskRequestSchema.safeParse(rawInput);
+    if (!parsed.success) {
+      throw new LidError('VALIDATION_ERROR', parsed.error.message, 400);
+    }
+    const input = parsed.data;
+    const now = this.now();
+    const nowIso = now.toISOString();
+
+    const precheck = this.db.sqlite
+      .prepare(
+        `SELECT t.id, t.org_id, o.principal_id
+         FROM tasks t
+         INNER JOIN organizations o ON o.id = t.org_id
+         WHERE t.id = ?`,
+      )
+      .get(taskId) as { id: string; org_id: string; principal_id: string } | undefined;
+
+    if (!precheck) {
+      throw new LidError('NOT_FOUND', `Task "${taskId}" not found`, 404);
+    }
+
+    // Mandatory Safety Invariant #1: ONLY authenticated Principal can execute 1-Tap Approve
+    this.assertPrincipalAuth(precheck.principal_id, principalAuthToken, precheck.org_id, taskId);
+
+    return this.db.transaction(() => {
+      const taskRow = this.db.sqlite
+        .prepare(
+          `SELECT t.id, t.org_id, t.role_slug, t.status, t.payout_minor, t.currency, t.active_claim_id,
+                  o.principal_id, o.status AS org_status,
+                  r.acceptance_spec_json
+           FROM tasks t
+           INNER JOIN organizations o ON o.id = t.org_id
+           INNER JOIN roles r ON r.id = t.role_id
+           WHERE t.id = ?`,
+        )
+        .get(taskId) as
+        | {
+            id: string;
+            org_id: string;
+            role_slug: string;
+            status: TaskStatus;
+            payout_minor: number;
+            currency: string;
+            active_claim_id: string | null;
+            principal_id: string;
+            org_status: OrgStatus;
+            acceptance_spec_json: string;
+          }
+        | undefined;
+
+      if (!taskRow) {
+        throw new LidError('NOT_FOUND', `Task "${taskId}" not found`, 404);
+      }
+
+      if (taskRow.org_status !== 'ACTIVE') {
+        throw new LidError('ORG_NOT_ACTIVE', `Organization "${taskRow.org_id}" is not active`, 409);
+      }
+      if (taskRow.status !== 'AWAITING_PRINCIPAL_APPROVAL') {
+        throw new LidError(
+          'CONFLICT',
+          `Task "${taskId}" is "${taskRow.status}", not AWAITING_PRINCIPAL_APPROVAL`,
+          409,
+        );
+      }
+
+      const subRow = input.submissionId
+        ? (this.db.sqlite
+            .prepare(
+              `SELECT id, claim_id, participant_id, status, untrusted_payload_json, content_hash
+               FROM submissions WHERE id = ? AND task_id = ?`,
+            )
+            .get(input.submissionId, taskId) as
+            | {
+                id: string;
+                claim_id: string;
+                participant_id: string;
+                status: string;
+                untrusted_payload_json: string;
+                content_hash: string;
+              }
+            | undefined)
+        : (this.db.sqlite
+            .prepare(
+              `SELECT id, claim_id, participant_id, status, untrusted_payload_json, content_hash
+               FROM submissions
+               WHERE task_id = ? AND status = 'AWAITING_PRINCIPAL_APPROVAL'
+               ORDER BY submitted_at DESC LIMIT 1`,
+            )
+            .get(taskId) as
+            | {
+                id: string;
+                claim_id: string;
+                participant_id: string;
+                status: string;
+                untrusted_payload_json: string;
+                content_hash: string;
+              }
+            | undefined);
+
+      if (!subRow || subRow.status !== 'AWAITING_PRINCIPAL_APPROVAL') {
+        throw new LidError(
+          'NOT_FOUND',
+          `No submission awaiting Principal approval found for task "${taskId}"`,
+          404,
+        );
+      }
+
+      this.db.sqlite
+        .prepare(`UPDATE submissions SET status = 'APPROVED', decided_at = ? WHERE id = ?`)
+        .run(nowIso, subRow.id);
+
+      const acceptance = JSON.parse(taskRow.acceptance_spec_json) as AcceptanceSpec;
+      const rawPayload = JSON.parse(subRow.untrusted_payload_json) as Record<string, unknown>;
+
+      const settled = this.settleCompletedTaskTx({
+        orgId: taskRow.org_id,
+        taskId,
+        roleSlug: taskRow.role_slug,
+        claimId: subRow.claim_id,
+        submissionId: subRow.id,
+        participantId: subRow.participant_id,
+        payoutMinor: Number(taskRow.payout_minor),
+        currency: taskRow.currency,
+        acceptance,
+        rawPayload,
+        contentHash: subRow.content_hash,
+        actorType: 'PRINCIPAL',
+        actorId: taskRow.principal_id,
+        reason: input.note
+          ? `Principal 1-Tap approval (${input.note})`
+          : `Principal 1-Tap approval for role "${taskRow.role_slug}"`,
+        idempotencyKeyPrefix: input.idempotencyKey,
+        now,
+      });
+
+      appendAuditEvent(this.db, {
+        orgId: taskRow.org_id,
+        taskId,
+        actorType: 'PRINCIPAL',
+        actorId: taskRow.principal_id,
+        eventType: 'TASK_APPROVED_BY_PRINCIPAL',
+        details: {
+          submissionId: subRow.id,
+          participantId: subRow.participant_id,
+          ledgerEntryIds: settled.ledgerEntries.map((e) => e.id),
+          unlockedTaskIds: settled.unlockedTaskIds,
+          note: input.note ?? null,
+        },
+        nowIso,
+      });
+
+      return {
+        taskId,
+        submissionId: subRow.id,
+        status: 'COMPLETED',
+        ledgerEntries: settled.ledgerEntries,
+        unlockedTaskIds: settled.unlockedTaskIds,
+        balances: getOrgEscrowBalances(this.db, taskRow.org_id),
+      };
+    });
+  }
+
+  public rejectTask(
+    taskId: string,
+    principalAuthToken: string | undefined,
+    rawInput: unknown,
+  ) {
+    const parsed = RejectTaskRequestSchema.safeParse(rawInput);
+    if (!parsed.success) {
+      throw new LidError('VALIDATION_ERROR', parsed.error.message, 400);
+    }
+    const input = parsed.data;
+    const nowIso = this.nowIso();
+
+    const precheck = this.db.sqlite
+      .prepare(
+        `SELECT t.id, t.org_id, o.principal_id
+         FROM tasks t INNER JOIN organizations o ON o.id = t.org_id WHERE t.id = ?`,
+      )
+      .get(taskId) as { id: string; org_id: string; principal_id: string } | undefined;
+
+    if (!precheck) {
+      throw new LidError('NOT_FOUND', `Task "${taskId}" not found`, 404);
+    }
+    this.assertPrincipalAuth(precheck.principal_id, principalAuthToken, precheck.org_id, taskId);
+
+    return this.db.transaction(() => {
+      const taskRow = this.db.sqlite
+        .prepare(
+          `SELECT t.id, t.org_id, t.status, t.active_claim_id, o.principal_id
+           FROM tasks t
+           INNER JOIN organizations o ON o.id = t.org_id
+           WHERE t.id = ?`,
+        )
+        .get(taskId) as
+        | {
+            id: string;
+            org_id: string;
+            status: TaskStatus;
+            active_claim_id: string | null;
+            principal_id: string;
+          }
+        | undefined;
+
+      if (!taskRow) {
+        throw new LidError('NOT_FOUND', `Task "${taskId}" not found`, 404);
+      }
+
+      const subRow = input.submissionId
+        ? (this.db.sqlite
+            .prepare(`SELECT id, claim_id FROM submissions WHERE id = ? AND task_id = ?`)
+            .get(input.submissionId, taskId) as { id: string; claim_id: string } | undefined)
+        : (this.db.sqlite
+            .prepare(
+              `SELECT id, claim_id FROM submissions
+               WHERE task_id = ? AND status = 'AWAITING_PRINCIPAL_APPROVAL'
+               ORDER BY submitted_at DESC LIMIT 1`,
+            )
+            .get(taskId) as { id: string; claim_id: string } | undefined);
+
+      if (!subRow) {
+        throw new LidError('NOT_FOUND', `No pending submission found for task "${taskId}"`, 404);
+      }
+
+      this.db.sqlite
+        .prepare(`UPDATE submissions SET status = 'REJECTED', decided_at = ? WHERE id = ?`)
+        .run(nowIso, subRow.id);
+
+      let nextTaskStatus: TaskStatus = 'CLAIMED';
+      if (input.reopenTask) {
+        nextTaskStatus = 'OPEN';
+        if (taskRow.active_claim_id) {
+          this.db.sqlite
+            .prepare(`UPDATE claims SET status = 'RELEASED', released_at = ? WHERE id = ?`)
+            .run(nowIso, taskRow.active_claim_id);
+        }
+        this.db.sqlite
+          .prepare(
+            `UPDATE tasks SET status = 'OPEN', active_claim_id = NULL, updated_at = ? WHERE id = ?`,
+          )
+          .run(nowIso, taskId);
+      } else {
+        this.db.sqlite
+          .prepare(`UPDATE tasks SET status = 'CLAIMED', updated_at = ? WHERE id = ?`)
+          .run(nowIso, taskId);
+      }
+
+      appendAuditEvent(this.db, {
+        orgId: taskRow.org_id,
+        taskId,
+        actorType: 'PRINCIPAL',
+        actorId: taskRow.principal_id,
+        eventType: 'TASK_REJECTED_BY_PRINCIPAL',
+        severity: 'WARN',
+        details: { submissionId: subRow.id, reason: input.reason, nextTaskStatus },
+        nowIso,
+      });
+
+      return { taskId, submissionId: subRow.id, status: nextTaskStatus };
+    });
+  }
+
+  public disputeTask(
+    taskId: string,
+    principalAuthToken: string | undefined,
+    rawInput: unknown,
+  ) {
+    const parsed = DisputeTaskRequestSchema.safeParse(rawInput);
+    if (!parsed.success) {
+      throw new LidError('VALIDATION_ERROR', parsed.error.message, 400);
+    }
+    const input = parsed.data;
+    const nowIso = this.nowIso();
+
+    const precheck = this.db.sqlite
+      .prepare(
+        `SELECT t.id, t.org_id, o.principal_id
+         FROM tasks t INNER JOIN organizations o ON o.id = t.org_id WHERE t.id = ?`,
+      )
+      .get(taskId) as { id: string; org_id: string; principal_id: string } | undefined;
+
+    if (!precheck) {
+      throw new LidError('NOT_FOUND', `Task "${taskId}" not found`, 404);
+    }
+    this.assertPrincipalAuth(precheck.principal_id, principalAuthToken, precheck.org_id, taskId);
+
+    return this.db.transaction(() => {
+      const taskRow = this.db.sqlite
+        .prepare(
+          `SELECT t.id, t.org_id, t.currency, t.payout_minor, o.principal_id
+           FROM tasks t
+           INNER JOIN organizations o ON o.id = t.org_id
+           WHERE t.id = ?`,
+        )
+        .get(taskId) as
+        | {
+            id: string;
+            org_id: string;
+            currency: string;
+            payout_minor: number;
+            principal_id: string;
+          }
+        | undefined;
+
+      if (!taskRow) {
+        throw new LidError('NOT_FOUND', `Task "${taskId}" not found`, 404);
+      }
+
+      // Prefer placing DISPUTE_HOLD on an active HOLDBACK entry for this task
+      const activeHoldback = this.db.sqlite
+        .prepare(
+          `SELECT h.id, h.participant_id, h.submission_id,
+                  (h.amount_minor - COALESCE((
+                    SELECT SUM(c.amount_minor) FROM escrow_ledger c WHERE c.parent_entry_id = h.id
+                  ), 0)) AS remaining_minor
+           FROM escrow_ledger h
+           WHERE h.task_id = ? AND h.entry_type = 'HOLDBACK'
+           ORDER BY h.created_at DESC LIMIT 1`,
+        )
+        .get(taskId) as
+        | {
+            id: string;
+            participant_id: string | null;
+            submission_id: string | null;
+            remaining_minor: number;
+          }
+        | undefined;
+
+      let parentEntryId: string | null = null;
+      let amountMinor = input.amountMinor;
+
+      if (activeHoldback && Number(activeHoldback.remaining_minor) > 0) {
+        parentEntryId = activeHoldback.id;
+        amountMinor = amountMinor ?? Number(activeHoldback.remaining_minor);
+      } else {
+        const balances = getOrgEscrowBalances(this.db, taskRow.org_id);
+        amountMinor = amountMinor ?? Math.min(Number(taskRow.payout_minor), balances.availableEscrowMinor);
+      }
+
+      if (!amountMinor || amountMinor <= 0) {
+        throw new LidError(
+          'INSUFFICIENT_ESCROW',
+          'No remaining holdback or available escrow to place under DISPUTE_HOLD',
+          409,
+        );
+      }
+
+      const { entry } = recordLedgerEntryTx(this.db, {
+        orgId: taskRow.org_id,
+        taskId,
+        submissionId: activeHoldback?.submission_id ?? null,
+        participantId: activeHoldback?.participant_id ?? null,
+        entryType: 'DISPUTE_HOLD',
+        amountMinor,
+        currency: taskRow.currency,
+        idempotencyKey: input.idempotencyKey ?? `dispute:${taskId}:${parentEntryId ?? nowIso}`,
+        actorType: 'PRINCIPAL',
+        actorId: taskRow.principal_id,
+        reason: `Principal dispute hold: ${input.reason}`,
+        parentEntryId,
+        nowIso,
+      });
+
+      appendAuditEvent(this.db, {
+        orgId: taskRow.org_id,
+        taskId,
+        actorType: 'PRINCIPAL',
+        actorId: taskRow.principal_id,
+        eventType: 'DISPUTE_HOLD_PLACED',
+        severity: 'WARN',
+        details: {
+          ledgerEntryId: entry.id,
+          parentEntryId,
+          amountMinor,
+          reason: input.reason,
+        },
+        nowIso,
+      });
+
+      return {
+        disputeEntry: entry,
+        balances: getOrgEscrowBalances(this.db, taskRow.org_id),
+      };
+    });
+  }
+
+  public closeOrg(
+    orgId: string,
+    opts: { principalAuthToken?: string; reason?: string; idempotencyKey?: string } = {},
+  ) {
+    const parsed = CloseOrgRequestSchema.safeParse({
+      reason: opts.reason ?? 'Closed by principal',
+      idempotencyKey: opts.idempotencyKey,
+    });
+    if (!parsed.success) {
+      throw new LidError('VALIDATION_ERROR', parsed.error.message, 400);
+    }
+    const nowIso = this.nowIso();
+
+    const orgPrecheck = this.db.sqlite
+      .prepare(`SELECT id, principal_id, expires_at FROM organizations WHERE id = ?`)
+      .get(orgId) as { id: string; principal_id: string; expires_at: string } | undefined;
+
+    if (!orgPrecheck) {
+      throw new LidError('NOT_FOUND', `Organization "${orgId}" not found`, 404);
+    }
+    if (orgPrecheck.expires_at > nowIso) {
+      this.assertPrincipalAuth(orgPrecheck.principal_id, opts.principalAuthToken, orgId, null);
+    }
+
+    return this.db.transaction(() => {
+      const org = this.db.sqlite
+        .prepare(
+          `SELECT id, principal_id, currency, status, expires_at FROM organizations WHERE id = ?`,
+        )
+        .get(orgId) as
+        | {
+            id: string;
+            principal_id: string;
+            currency: string;
+            status: OrgStatus;
+            expires_at: string;
+          }
+        | undefined;
+
+      if (!org) {
+        throw new LidError('NOT_FOUND', `Organization "${orgId}" not found`, 404);
+      }
+
+      const isExpired = org.expires_at <= nowIso;
+
+      if (org.status !== 'ACTIVE') {
+        return {
+          orgId,
+          status: org.status,
+          refundEntry: null as LedgerEntryRecord | null,
+          balances: getOrgEscrowBalances(this.db, orgId),
+        };
+      }
+
+      const result = this.closeOrgTx({
+        orgId,
+        principalId: org.principal_id,
+        currency: org.currency,
+        targetStatus: isExpired ? 'EXPIRED' : 'CLOSED',
+        actorType: isExpired ? 'SYSTEM_SWEEPER' : 'PRINCIPAL',
+        actorId: isExpired ? 'ttl_sweeper' : org.principal_id,
+        reason: parsed.data.reason,
+        idempotencyKey: parsed.data.idempotencyKey,
+        nowIso,
+      });
+
+      return result;
+    });
+  }
+
+  // ===========================================================================
+  // Maintenance Sweeper (Hard TTLs on Claims, Holdbacks & Orgs — Invariant #5)
+  // ===========================================================================
+
+  public runMaintenanceSweep(): SweepReport {
+    const nowIso = this.nowIso();
+    return this.db.transaction(() => this.sweepExpiredTx(nowIso));
+  }
+
+  // ===========================================================================
+  // Private Transactional Helpers
+  // ===========================================================================
+
+  private isValidPrincipalAuth(principalId: string, token: string | undefined): boolean {
+    if (!token) return false;
+    const row = this.db.sqlite
+      .prepare(`SELECT auth_token_hash FROM principals WHERE id = ?`)
+      .get(principalId) as { auth_token_hash: string } | undefined;
+    if (!row) return false;
+    return verifyPrincipalTokenHash(token, row.auth_token_hash);
+  }
+
+  private assertPrincipalAuth(
+    principalId: string,
+    token: string | undefined,
+    orgId: string | null,
+    taskId: string | null,
+  ): void {
+    if (!this.isValidPrincipalAuth(principalId, token)) {
+      appendAuditEvent(this.db, {
+        orgId,
+        taskId,
+        actorType: 'UNAUTHORIZED_CALLER',
+        actorId: 'unknown',
+        eventType: 'UNAUTHORIZED_PRINCIPAL_ACTION_BLOCKED',
+        severity: 'SECURITY_ALERT',
+        details: { targetPrincipalId: principalId },
+        nowIso: this.nowIso(),
+      });
+      throw new LidError(
+        'FORBIDDEN',
+        'Valid Principal authorization token is required for this action; LLMs and workers cannot directly approve or release funds',
+        403,
+      );
+    }
+  }
+
+  private settleCompletedTaskTx(params: {
+    orgId: string;
+    taskId: string;
+    roleSlug: string;
+    claimId: string;
+    submissionId: string;
+    participantId: string;
+    payoutMinor: number;
+    currency: string;
+    acceptance: AcceptanceSpec;
+    rawPayload: Record<string, unknown>;
+    contentHash: string;
+    actorType: 'PRINCIPAL' | 'DETERMINISTIC_GATE';
+    actorId: string;
+    reason: string;
+    idempotencyKeyPrefix?: string;
+    now: Date;
+  }): { ledgerEntries: LedgerEntryRecord[]; unlockedTaskIds: string[] } {
+    const nowIso = params.now.toISOString();
+
+    this.db.sqlite
+      .prepare(`UPDATE claims SET status = 'COMPLETED' WHERE id = ?`)
+      .run(params.claimId);
+
+    this.db.sqlite
+      .prepare(
+        `UPDATE tasks
+         SET status = 'COMPLETED', approved_submission_id = ?, completed_at = ?, updated_at = ?
+         WHERE id = ?`,
+      )
+      .run(params.submissionId, nowIso, nowIso, params.taskId);
+
+    const ledgerEntries: LedgerEntryRecord[] = [];
+    const holdbackPolicy = params.acceptance.holdback;
+    const { immediateMinor, holdbackMinor } = holdbackPolicy
+      ? computeHoldbackSplit(params.payoutMinor, holdbackPolicy.bps)
+      : { immediateMinor: params.payoutMinor, holdbackMinor: 0 };
+
+    const keyPrefix = params.idempotencyKeyPrefix ?? `settle:${params.taskId}:${params.submissionId}`;
+
+    if (immediateMinor > 0) {
+      const { entry } = recordLedgerEntryTx(this.db, {
+        orgId: params.orgId,
+        taskId: params.taskId,
+        submissionId: params.submissionId,
+        participantId: params.participantId,
+        entryType: 'RELEASE',
+        amountMinor: immediateMinor,
+        currency: params.currency,
+        idempotencyKey: `${keyPrefix}:release`,
+        actorType: params.actorType,
+        actorId: params.actorId,
+        reason: params.reason,
+        nowIso,
+      });
+      ledgerEntries.push(entry);
+    }
+
+    if (holdbackMinor > 0 && holdbackPolicy) {
+      const holdbackReleaseAt = new Date(
+        params.now.getTime() + holdbackPolicy.durationSeconds * 1000,
+      ).toISOString();
+      const { entry } = recordLedgerEntryTx(this.db, {
+        orgId: params.orgId,
+        taskId: params.taskId,
+        submissionId: params.submissionId,
+        participantId: params.participantId,
+        entryType: 'HOLDBACK',
+        amountMinor: holdbackMinor,
+        currency: params.currency,
+        idempotencyKey: `${keyPrefix}:holdback`,
+        actorType: params.actorType,
+        actorId: params.actorId,
+        reason: `Holdback (${holdbackPolicy.bps} bps) for role "${params.roleSlug}" until ${holdbackReleaseAt}`,
+        holdbackReleaseAt,
+        nowIso,
+      });
+      ledgerEntries.push(entry);
+    }
+
+    // Export strictly whitelisted fields as untrusted artifact to downstream DAG tasks
+    const artifact = buildUntrustedUpstreamArtifact({
+      sourceRoleSlug: params.roleSlug,
+      sourceTaskId: params.taskId,
+      submissionId: params.submissionId,
+      verifiedAt: nowIso,
+      contentHash: params.contentHash,
+      rawPayload: params.rawPayload,
+      exportFields: params.acceptance.exportFields,
+    });
+
+    const unlockedTaskIds = this.propagateDagCompletionTx(
+      params.orgId,
+      params.roleSlug,
+      artifact,
+      nowIso,
+    );
+
+    // Auto-close org if all tasks completed and no active holdbacks/disputes remain
+    this.maybeAutoCloseOrgTx(params.orgId, nowIso);
+
+    return { ledgerEntries, unlockedTaskIds };
+  }
+
+  private propagateDagCompletionTx(
+    orgId: string,
+    completedRoleSlug: string,
+    artifact: UntrustedUpstreamArtifact,
+    nowIso: string,
+  ): string[] {
+    const allTasks = this.db.sqlite
+      .prepare(
+        `SELECT t.id, t.role_slug, t.status, t.upstream_artifacts_json, r.depends_on_json
+         FROM tasks t
+         INNER JOIN roles r ON r.id = t.role_id
+         WHERE t.org_id = ?`,
+      )
+      .all(orgId) as Array<{
+      id: string;
+      role_slug: string;
+      status: TaskStatus;
+      upstream_artifacts_json: string;
+      depends_on_json: string;
+    }>;
+
+    const statusBySlug = new Map<string, TaskStatus>();
+    for (const t of allTasks) {
+      statusBySlug.set(t.role_slug, t.status);
+    }
+
+    const unlockedTaskIds: string[] = [];
+
+    for (const t of allTasks) {
+      const deps = JSON.parse(t.depends_on_json) as string[];
+      if (!deps.includes(completedRoleSlug)) continue;
+
+      const existingArtifacts = JSON.parse(
+        t.upstream_artifacts_json,
+      ) as UntrustedUpstreamArtifact[];
+      const updatedArtifacts = [
+        ...existingArtifacts.filter((a) => a.sourceRoleSlug !== completedRoleSlug),
+        artifact,
+      ];
+
+      const allDepsCompleted = deps.every((d) => statusBySlug.get(d) === 'COMPLETED');
+      const nextStatus: TaskStatus =
+        t.status === 'BLOCKED' && allDepsCompleted ? 'OPEN' : t.status;
+
+      this.db.sqlite
+        .prepare(
+          `UPDATE tasks SET upstream_artifacts_json = ?, status = ?, updated_at = ? WHERE id = ?`,
+        )
+        .run(JSON.stringify(updatedArtifacts), nextStatus, nowIso, t.id);
+
+      if (t.status === 'BLOCKED' && nextStatus === 'OPEN') {
+        unlockedTaskIds.push(t.id);
+        appendAuditEvent(this.db, {
+          orgId,
+          taskId: t.id,
+          actorType: 'SYSTEM_DAG',
+          actorId: 'dag_engine',
+          eventType: 'TASK_UNLOCKED',
+          details: { roleSlug: t.role_slug, unblockedBy: completedRoleSlug },
+          nowIso,
+        });
+      }
+    }
+
+    return unlockedTaskIds;
+  }
+
+  private maybeAutoCloseOrgTx(orgId: string, nowIso: string): boolean {
+    const org = this.db.sqlite
+      .prepare(
+        `SELECT id, principal_id, currency, status, auto_close_on_complete
+         FROM organizations WHERE id = ?`,
+      )
+      .get(orgId) as
+      | {
+          id: string;
+          principal_id: string;
+          currency: string;
+          status: OrgStatus;
+          auto_close_on_complete: number;
+        }
+      | undefined;
+
+    if (!org || org.status !== 'ACTIVE' || org.auto_close_on_complete !== 1) {
+      return false;
+    }
+
+    const unfinished = this.db.sqlite
+      .prepare(
+        `SELECT COUNT(*) AS cnt FROM tasks WHERE org_id = ? AND status != 'COMPLETED'`,
+      )
+      .get(orgId) as { cnt: number };
+
+    if (unfinished.cnt > 0) return false;
+
+    const balances = getOrgEscrowBalances(this.db, orgId);
+    if (balances.holdbackHeldMinor > 0 || balances.disputedMinor > 0) {
+      return false;
+    }
+
+    this.closeOrgTx({
+      orgId,
+      principalId: org.principal_id,
+      currency: org.currency,
+      targetStatus: 'COMPLETED',
+      actorType: 'SYSTEM_SWEEPER',
+      actorId: 'auto_close',
+      reason: 'All Role-DAG tasks completed and holdbacks settled; refunding unused contingency',
+      idempotencyKey: `autoclose-refund:${orgId}`,
+      nowIso,
+    });
+    return true;
+  }
+
+  private closeOrgTx(params: {
+    orgId: string;
+    principalId: string;
+    currency: string;
+    targetStatus: 'COMPLETED' | 'CLOSED' | 'EXPIRED';
+    actorType: 'PRINCIPAL' | 'SYSTEM_SWEEPER';
+    actorId: string;
+    reason: string;
+    idempotencyKey?: string;
+    nowIso: string;
+  }) {
+    const unfinishedTaskStatus: TaskStatus =
+      params.targetStatus === 'EXPIRED' ? 'EXPIRED' : 'CANCELLED';
+
+    this.db.sqlite
+      .prepare(
+        `UPDATE claims SET status = 'RELEASED', released_at = ?
+         WHERE org_id = ? AND status = 'ACTIVE'`,
+      )
+      .run(params.nowIso, params.orgId);
+
+    this.db.sqlite
+      .prepare(
+        `UPDATE tasks SET status = ?, active_claim_id = NULL, updated_at = ?
+         WHERE org_id = ? AND status IN ('BLOCKED', 'OPEN', 'CLAIMED', 'AWAITING_PRINCIPAL_APPROVAL')`,
+      )
+      .run(unfinishedTaskStatus, params.nowIso, params.orgId);
+
+    const balancesBefore = getOrgEscrowBalances(this.db, params.orgId);
+    let refundEntry: LedgerEntryRecord | null = null;
+
+    if (balancesBefore.availableEscrowMinor > 0) {
+      const { entry } = recordLedgerEntryTx(this.db, {
+        orgId: params.orgId,
+        entryType: 'REFUND',
+        amountMinor: balancesBefore.availableEscrowMinor,
+        currency: params.currency,
+        idempotencyKey: params.idempotencyKey ?? `refund:close:${params.orgId}`,
+        actorType: params.actorType,
+        actorId: params.actorId,
+        reason: params.reason,
+        nowIso: params.nowIso,
+      });
+      refundEntry = entry;
+    }
+
+    this.db.sqlite
+      .prepare(
+        `UPDATE organizations
+         SET status = ?, closed_at = ?, updated_at = ?
+         WHERE id = ?`,
+      )
+      .run(params.targetStatus, params.nowIso, params.nowIso, params.orgId);
+
+    appendAuditEvent(this.db, {
+      orgId: params.orgId,
+      actorType: params.actorType,
+      actorId: params.actorId,
+      eventType:
+        params.targetStatus === 'EXPIRED'
+          ? 'ORG_EXPIRED_REFUNDED'
+          : params.targetStatus === 'COMPLETED'
+            ? 'ORG_AUTO_CLOSED'
+            : 'ORG_CLOSED',
+      details: {
+        status: params.targetStatus,
+        refundedMinor: refundEntry?.amountMinor ?? 0,
+        reason: params.reason,
+      },
+      nowIso: params.nowIso,
+    });
+
+    return {
+      orgId: params.orgId,
+      status: params.targetStatus,
+      refundEntry,
+      balances: getOrgEscrowBalances(this.db, params.orgId),
+    };
+  }
+
+  private sweepExpiredTx(nowIso: string): SweepReport {
+    let expiredClaims = 0;
+    let releasedHoldbacks = 0;
+    let autoClosedOrgs = 0;
+    let expiredOrgs = 0;
+
+    // 1. Expire active claims past TTL and reopen tasks (if still CLAIMED, not AWAITING_PRINCIPAL_APPROVAL)
+    const staleClaims = this.db.sqlite
+      .prepare(
+        `SELECT c.id, c.task_id, c.org_id, c.participant_id, t.status AS task_status, o.status AS org_status, o.expires_at AS org_expires_at
+         FROM claims c
+         INNER JOIN tasks t ON t.id = c.task_id
+         INNER JOIN organizations o ON o.id = c.org_id
+         WHERE c.status = 'ACTIVE' AND c.expires_at <= ?`,
+      )
+      .all(nowIso) as Array<{
+      id: string;
+      task_id: string;
+      org_id: string;
+      participant_id: string;
+      task_status: TaskStatus;
+      org_status: OrgStatus;
+      org_expires_at: string;
+    }>;
+
+    for (const c of staleClaims) {
+      // Do not expire a claim if the worker already submitted and is waiting on the Principal
+      if (c.task_status === 'AWAITING_PRINCIPAL_APPROVAL') continue;
+
+      this.db.sqlite
+        .prepare(`UPDATE claims SET status = 'EXPIRED', released_at = ? WHERE id = ?`)
+        .run(nowIso, c.id);
+
+      if (c.task_status === 'CLAIMED' && c.org_status === 'ACTIVE' && c.org_expires_at > nowIso) {
+        this.db.sqlite
+          .prepare(
+            `UPDATE tasks SET status = 'OPEN', active_claim_id = NULL, updated_at = ? WHERE id = ?`,
+          )
+          .run(nowIso, c.task_id);
+      }
+
+      appendAuditEvent(this.db, {
+        orgId: c.org_id,
+        taskId: c.task_id,
+        actorType: 'SYSTEM_SWEEPER',
+        actorId: 'ttl_sweeper',
+        eventType: 'CLAIM_EXPIRED_REOPENED',
+        details: { claimId: c.id, participantId: c.participant_id },
+        nowIso,
+      });
+      expiredClaims += 1;
+    }
+
+    // 2. Release matured undisputed holdbacks
+    const maturedHoldbacks = listMaturedHoldbacks(this.db, nowIso);
+    const affectedOrgIds = new Set<string>();
+
+    for (const hb of maturedHoldbacks) {
+      const { replayed } = recordLedgerEntryTx(this.db, {
+        orgId: hb.orgId,
+        taskId: hb.taskId,
+        submissionId: hb.submissionId,
+        participantId: hb.participantId,
+        entryType: 'RELEASE',
+        amountMinor: hb.remainingMinor,
+        currency: hb.currency,
+        idempotencyKey: `holdback-release:${hb.id}`,
+        actorType: 'SYSTEM_SWEEPER',
+        actorId: 'holdback_sweeper',
+        reason: `Matured holdback released (parent ${hb.id})`,
+        parentEntryId: hb.id,
+        nowIso,
+      });
+
+      if (!replayed) {
+        releasedHoldbacks += 1;
+        affectedOrgIds.add(hb.orgId);
+        appendAuditEvent(this.db, {
+          orgId: hb.orgId,
+          taskId: hb.taskId,
+          actorType: 'SYSTEM_SWEEPER',
+          actorId: 'holdback_sweeper',
+          eventType: 'HOLDBACK_RELEASED',
+          details: { holdbackEntryId: hb.id, amountMinor: hb.remainingMinor },
+          nowIso,
+        });
+      }
+    }
+
+    // 3. Auto-close completed orgs whose holdbacks have now matured
+    const activeOrgsToCheck = this.db.sqlite
+      .prepare(`SELECT id FROM organizations WHERE status = 'ACTIVE' AND auto_close_on_complete = 1`)
+      .all() as Array<{ id: string }>;
+
+    for (const row of activeOrgsToCheck) {
+      if (this.maybeAutoCloseOrgTx(row.id, nowIso)) {
+        autoClosedOrgs += 1;
+      }
+    }
+
+    // 4. Expire active orgs past hard TTL and refund remaining escrow
+    const expiredOrgRows = this.db.sqlite
+      .prepare(
+        `SELECT id, principal_id, currency
+         FROM organizations
+         WHERE status = 'ACTIVE' AND expires_at <= ?`,
+      )
+      .all(nowIso) as Array<{ id: string; principal_id: string; currency: string }>;
+
+    for (const org of expiredOrgRows) {
+      this.closeOrgTx({
+        orgId: org.id,
+        principalId: org.principal_id,
+        currency: org.currency,
+        targetStatus: 'EXPIRED',
+        actorType: 'SYSTEM_SWEEPER',
+        actorId: 'ttl_sweeper',
+        reason: 'Organization hard TTL expired; auto-closing and refunding unspent escrow',
+        idempotencyKey: `expire-refund:${org.id}`,
+        nowIso,
+      });
+      expiredOrgs += 1;
+    }
+
+    return {
+      sweptAt: nowIso,
+      expiredClaims,
+      releasedHoldbacks,
+      autoClosedOrgs,
+      expiredOrgs,
+    };
+  }
+
+  private getScopedTaskNoSweep(taskId: string): TaskSpec {
+    const row = this.db.sqlite
+      .prepare(
+        `SELECT t.id, t.org_id, t.role_id, t.role_slug, t.status, t.payout_minor, t.currency,
+                t.scoped_input_json, t.upstream_artifacts_json, t.expires_at,
+                t.created_at, t.updated_at,
+                r.title, r.description, r.participant_kind, r.required_capabilities_json,
+                r.depends_on_json, r.claim_ttl_seconds, r.acceptance_spec_json
+         FROM tasks t
+         INNER JOIN roles r ON r.id = t.role_id
+         WHERE t.id = ?`,
+      )
+      .get(taskId) as {
+      id: string;
+      org_id: string;
+      role_id: string;
+      role_slug: string;
+      status: TaskStatus;
+      payout_minor: number;
+      currency: string;
+      scoped_input_json: string;
+      upstream_artifacts_json: string;
+      expires_at: string;
+      created_at: string;
+      updated_at: string;
+      title: string;
+      description: string;
+      participant_kind: ParticipantKind;
+      required_capabilities_json: string;
+      depends_on_json: string;
+      claim_ttl_seconds: number;
+      acceptance_spec_json: string;
+    };
+
+    return {
+      id: row.id,
+      orgId: row.org_id,
+      roleId: row.role_id,
+      roleSlug: row.role_slug,
+      title: row.title,
+      description: row.description,
+      participantKind: row.participant_kind,
+      requiredCapabilities: JSON.parse(row.required_capabilities_json) as string[],
+      status: row.status,
+      payoutMinor: Number(row.payout_minor),
+      currency: row.currency,
+      claimTtlSeconds: row.claim_ttl_seconds,
+      dependsOnRoleSlugs: JSON.parse(row.depends_on_json) as string[],
+      scopedInput: JSON.parse(row.scoped_input_json) as Record<string, unknown>,
+      upstreamArtifacts: JSON.parse(row.upstream_artifacts_json) as UntrustedUpstreamArtifact[],
+      acceptance: JSON.parse(row.acceptance_spec_json) as AcceptanceSpec,
+      createdAt: row.created_at,
+      updatedAt: row.updated_at,
+      expiresAt: row.expires_at,
+    };
+  }
+
+  private listTaskSubmissions(taskId: string): SubmissionView[] {
+    const rows = this.db.sqlite
+      .prepare(
+        `SELECT id, task_id, org_id, claim_id, participant_id, status,
+                untrusted_payload_json, proof_metadata_json, content_hash,
+                quarantine_flags_json, gate_result_json, submitted_at, decided_at
+         FROM submissions
+         WHERE task_id = ?
+         ORDER BY submitted_at DESC`,
+      )
+      .all(taskId) as Array<{
+      id: string;
+      task_id: string;
+      org_id: string;
+      claim_id: string;
+      participant_id: string;
+      status: string;
+      untrusted_payload_json: string;
+      proof_metadata_json: string;
+      content_hash: string;
+      quarantine_flags_json: string;
+      gate_result_json: string;
+      submitted_at: string;
+      decided_at: string | null;
+    }>;
+
+    return rows.map((r) => this.mapSubmissionRow(r));
+  }
+
+  private mapSubmissionRow(r: {
+    id: string;
+    task_id: string;
+    org_id: string;
+    claim_id: string;
+    participant_id: string;
+    status: string;
+    untrusted_payload_json: string;
+    proof_metadata_json: string;
+    content_hash: string;
+    quarantine_flags_json: string;
+    gate_result_json: string;
+    submitted_at: string;
+    decided_at: string | null;
+  }): SubmissionView {
+    return {
+      id: r.id,
+      taskId: r.task_id,
+      orgId: r.org_id,
+      claimId: r.claim_id,
+      participantId: r.participant_id,
+      status: r.status,
+      untrustedPayload: JSON.parse(r.untrusted_payload_json) as Record<string, unknown>,
+      proofMetadata: JSON.parse(r.proof_metadata_json) as ProofMetadata,
+      contentHash: r.content_hash,
+      quarantineFlags: JSON.parse(r.quarantine_flags_json) as string[],
+      gateResult: JSON.parse(r.gate_result_json) as DeterministicVerificationOutcome,
+      submittedAt: r.submitted_at,
+      decidedAt: r.decided_at,
+    };
+  }
+}

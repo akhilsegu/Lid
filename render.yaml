@@ -1,0 +1,13 @@
+services:
+  - type: web
+    name: lid-v01
+    runtime: docker
+    plan: free
+    healthCheckPath: /health
+    envVars:
+      - key: PORT
+        value: "3001"
+      - key: LID_DB_PATH
+        value: /tmp/lid.db
+      - key: LID_SWEEP_INTERVAL_MS
+        value: "30000"
