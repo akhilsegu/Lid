@@ -112,8 +112,8 @@ async function render(): Promise<void> {
           <button id="btn-connect-wallet" class="btn btn-sm" type="button">
             ${
               wallet
-                ? `Base &middot; ${shortAddress(wallet.address)} &middot; ${wallet.usdcBalanceFormatted}`
-                : 'Connect Base Wallet'
+                ? `Signed &middot; ${shortAddress(wallet.address)} &middot; ${wallet.usdcBalanceFormatted}`
+                : 'Connect Wallet'
             }
           </button>
           <button id="btn-top-seed" class="btn btn-sm btn-approve" type="button">
@@ -137,7 +137,7 @@ async function render(): Promise<void> {
     });
     if (!before && after) {
       showToast(
-        `Connected ${after.walletName} (${shortAddress(after.address)} · ${after.usdcBalanceFormatted})`,
+        `Signed in with ${after.walletName} (${shortAddress(after.address)} · ${after.usdcBalanceFormatted})`,
         'success',
       );
       await render();

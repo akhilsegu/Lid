@@ -1,5 +1,6 @@
 import './polyfills.js';
 import { createCoinbaseWalletSDK } from '@coinbase/wallet-sdk';
+import QRCode from 'qrcode';
 
 export const BASE_CHAIN_ID_NUM = 8453;
 export const BASE_CHAIN_ID_HEX = '0x2105'; // 8453 (Base Mainnet)
@@ -62,28 +63,28 @@ export interface ConnectedWallet {
   chainIdHex: string;
   usdcBalanceFormatted: string;
   walletName: string;
+  signature: string;
+  signedAt: string;
 }
 
 interface CatalogWalletItem {
   id: string;
   name: string;
   subtitle: string;
-  badgeColor: string;
-  monogram: string;
+  logoSvg: string;
   rdnsMatches: string[];
   installUrl: string;
-  mobileDeepLink?: (url: string, hostPath: string) => string;
-  mode: 'injected' | 'coinbase' | 'walletconnect';
+  mode: 'metamask' | 'coinbase' | 'walletconnect' | 'injected';
   matchLegacy?: () => Eip1193Provider | null;
 }
 
 let cachedWallet: ConnectedWallet | null = null;
 let activeProvider: Eip1193Provider | null = null;
+let activeDisconnectFn: (() => Promise<void>) | null = null;
 let coinbaseProviderInstance: Eip1193Provider | null = null;
 let cachedServerWcProjectId: string | null | undefined = undefined;
 const eip6963Wallets = new Map<string, DiscoveredWallet>();
 
-// Start EIP-6963 multi-wallet discovery immediately in browser environments
 if (typeof window !== 'undefined') {
   window.addEventListener('eip6963:announceProvider', (event: Event) => {
     const detail = (event as Eip6963AnnounceEvent).detail;
@@ -106,9 +107,13 @@ export function getConnectedWallet(): ConnectedWallet | null {
 
 export function disconnectBaseWallet(): void {
   const provider = activeProvider;
+  const disconnectFn = activeDisconnectFn;
   cachedWallet = null;
   activeProvider = null;
-  if (provider?.disconnect) {
+  activeDisconnectFn = null;
+  if (disconnectFn) {
+    void disconnectFn().catch(() => {});
+  } else if (provider?.disconnect) {
     void provider.disconnect().catch(() => {});
   }
 }
@@ -126,17 +131,27 @@ function getInjectedProviders(): Eip1193Provider[] {
   return [window.ethereum];
 }
 
+// Crisp inline SVG icons for the Hyperliquid-style Connect modal
+const LOGOS = {
+  metamask: `<svg viewBox="0 0 36 36" width="32" height="32" fill="none"><rect width="36" height="36" rx="9" fill="#1b262c"/><path d="M27.5 8.5L19.9 14.2L21.3 10.9L27.5 8.5Z" fill="#E17726"/><path d="M8.5 8.5L16 14.3L14.7 10.9L8.5 8.5Z" fill="#E27625"/><path d="M24.8 22.9L22.8 26L27.1 27.2L28.3 23L24.8 22.9Z" fill="#E27625"/><path d="M7.7 23L8.9 27.2L13.2 26L11.2 22.9L7.7 23Z" fill="#E27625"/><path d="M13 16.5L11.8 18.3L16 18.5L15.9 13.9L13 16.5Z" fill="#E27625"/><path d="M23 16.5L20 13.8L19.9 18.5L24.2 18.3L23 16.5Z" fill="#E27625"/><path d="M13.2 26L15.8 24.7L13.6 23L13.2 26Z" fill="#E27625"/><path d="M20.2 24.7L22.8 26L22.4 23L20.2 24.7Z" fill="#E27625"/><path d="M16 18.5L13.6 23L15.8 24.7L18 23.6L20.2 24.7L22.4 23L19.9 18.5H16Z" fill="#F5841F"/></svg>`,
+  coinbase: `<svg viewBox="0 0 36 36" width="32" height="32" fill="none"><rect width="36" height="36" rx="9" fill="#0052FF"/><circle cx="18" cy="18" r="10" fill="#FFFFFF"/><rect x="14.5" y="14.5" width="7" height="7" rx="1.6" fill="#0052FF"/></svg>`,
+  walletconnect: `<svg viewBox="0 0 36 36" width="32" height="32" fill="none"><rect width="36" height="36" rx="9" fill="#3B99FC"/><path d="M12.2 14.7C15.4 11.6 20.6 11.6 23.8 14.7L24.2 15.1C24.4 15.3 24.4 15.6 24.2 15.8L22.9 17C22.8 17.1 22.6 17.1 22.5 17L22 16.5C19.8 14.3 16.2 14.3 14 16.5L13.4 17.1C13.3 17.2 13.1 17.2 13 17.1L11.7 15.8C11.5 15.6 11.5 15.3 11.7 15.1L12.2 14.7ZM26.5 17.4L27.7 18.5C27.9 18.7 27.9 19 27.7 19.2L22.5 24.3C22.3 24.5 22 24.5 21.8 24.3L18.1 20.7C18.05 20.65 17.95 20.65 17.9 20.7L14.2 24.3C14 24.5 13.7 24.5 13.5 24.3L8.3 19.2C8.1 19 8.1 18.7 8.3 18.5L9.5 17.4C9.7 17.2 10 17.2 10.2 17.4L13.9 21C13.95 21.05 14.05 21.05 14.1 21L17.8 17.4C18 17.2 18.3 17.2 18.5 17.4L22.2 21C22.25 21.05 22.35 21.05 22.4 21L26.1 17.4C26.2 17.2 26.4 17.2 26.5 17.4Z" fill="#FFFFFF"/></svg>`,
+  rabby: `<svg viewBox="0 0 36 36" width="32" height="32" fill="none"><rect width="36" height="36" rx="9" fill="#7084FF"/><path d="M11 22.5C11 18.4 14.4 15.5 19.5 15.5C23.5 15.5 26 17.6 26 20.6C26 23.2 23.6 25 20.2 25H13.5C12.1 25 11 23.9 11 22.5Z" fill="#FFFFFF"/><path d="M14.2 16.5C12.3 14.3 11.4 11.8 12.5 10.7C13.6 9.6 16.2 11.3 18 14.2" fill="#FFFFFF"/><path d="M18.6 15.6C18.2 12.6 18.9 10.2 20.4 10.1C21.8 10 22.7 12.5 22 15.7" fill="#D9E0FF"/><circle cx="22.1" cy="19.6" r="1.2" fill="#7084FF"/></svg>`,
+  phantom: `<svg viewBox="0 0 36 36" width="32" height="32" fill="none"><rect width="36" height="36" rx="9" fill="#AB9FF2"/><path d="M26.5 18.2C26.5 13.4 22.8 10 18.2 10C13.2 10 9.5 13.9 9.5 19.2C9.5 23.4 12.2 26 15.4 26C17.4 26 18.8 24.8 19.6 23.7C20.2 24.8 21.4 25.5 22.8 25.5C25.2 25.5 26.5 22.4 26.5 18.2Z" fill="#FFFFFF"/><circle cx="16.2" cy="17.3" r="1.4" fill="#2E2252"/><circle cx="21" cy="17.3" r="1.4" fill="#2E2252"/></svg>`,
+  okx: `<svg viewBox="0 0 36 36" width="32" height="32" fill="none"><rect width="36" height="36" rx="9" fill="#0B0E11"/><rect x="9.5" y="9.5" width="5.3" height="5.3" rx="1" fill="#FFFFFF"/><rect x="21.2" y="9.5" width="5.3" height="5.3" rx="1" fill="#FFFFFF"/><rect x="15.35" y="15.35" width="5.3" height="5.3" rx="1" fill="#FFFFFF"/><rect x="9.5" y="21.2" width="5.3" height="5.3" rx="1" fill="#FFFFFF"/><rect x="21.2" y="21.2" width="5.3" height="5.3" rx="1" fill="#FFFFFF"/></svg>`,
+  trust: `<svg viewBox="0 0 36 36" width="32" height="32" fill="none"><rect width="36" height="36" rx="9" fill="#0500FF"/><path d="M18 8.5L26 11.8V18.3C26 23.1 22.5 26.7 18 28.2C13.5 26.7 10 23.1 10 18.3V11.8L18 8.5Z" stroke="#FFFFFF" stroke-width="2.4" fill="none"/></svg>`,
+  rainbow: `<svg viewBox="0 0 36 36" width="32" height="32" fill="none"><rect width="36" height="36" rx="9" fill="#174299"/><path d="M10 24C10 16.8 15.8 11 23 11H26V14.5H23C17.8 14.5 13.5 18.8 13.5 24V26H10V24Z" fill="#FF494A"/><path d="M14.5 24C14.5 19.3 18.3 15.5 23 15.5H26V19H23C20.2 19 18 21.2 18 24V26H14.5V24Z" fill="#FFD029"/><path d="M19 24C19 21.8 20.8 20 23 20H26V23.5H23C22.7 23.5 22.5 23.7 22.5 24V26H19V24Z" fill="#32D583"/></svg>`,
+};
+
 const WALLET_CATALOG: CatalogWalletItem[] = [
   {
     id: 'metamask',
     name: 'MetaMask',
-    subtitle: 'Browser extension & mobile app',
-    badgeColor: '#f6851b',
-    monogram: 'MM',
+    subtitle: 'Connect & Sign directly in MetaMask app or extension',
+    logoSvg: LOGOS.metamask,
     rdnsMatches: ['io.metamask', 'io.metamask.flask', 'io.metamask.mmi'],
     installUrl: 'https://metamask.io/download/',
-    mobileDeepLink: (_url, hostPath) => `https://metamask.app.link/dapp/${encodeURIComponent(hostPath)}`,
-    mode: 'injected',
+    mode: 'metamask',
     matchLegacy: () =>
       getInjectedProviders().find(
         (p) => p.isMetaMask && !p.isRabby && !p.isBraveWallet && !p.isPhantom && !p.isOkxWallet,
@@ -146,11 +161,9 @@ const WALLET_CATALOG: CatalogWalletItem[] = [
     id: 'coinbase',
     name: 'Coinbase Wallet',
     subtitle: 'Smart Wallet (Passkey / Face ID) · Extension · App',
-    badgeColor: '#0052ff',
-    monogram: 'CB',
+    logoSvg: LOGOS.coinbase,
     rdnsMatches: ['com.coinbase.wallet'],
     installUrl: 'https://www.coinbase.com/wallet/downloads',
-    mobileDeepLink: (url) => `https://go.cb-w.com/dapp?cb_url=${encodeURIComponent(url)}`,
     mode: 'coinbase',
     matchLegacy: () =>
       window.coinbaseWalletExtension ??
@@ -160,22 +173,29 @@ const WALLET_CATALOG: CatalogWalletItem[] = [
   {
     id: 'walletconnect',
     name: 'WalletConnect',
-    subtitle: 'Scan QR code with 300+ mobile wallets',
-    badgeColor: '#3b99fc',
-    monogram: 'WC',
+    subtitle: 'Scan QR or pair 300+ mobile wallets directly',
+    logoSvg: LOGOS.walletconnect,
     rdnsMatches: [],
     installUrl: 'https://walletconnect.network/',
     mode: 'walletconnect',
   },
   {
+    id: 'rabby',
+    name: 'Rabby Wallet',
+    subtitle: 'EVM browser wallet',
+    logoSvg: LOGOS.rabby,
+    rdnsMatches: ['io.rabby'],
+    installUrl: 'https://rabby.io/',
+    mode: 'injected',
+    matchLegacy: () => getInjectedProviders().find((p) => Boolean(p.isRabby)) ?? null,
+  },
+  {
     id: 'phantom',
     name: 'Phantom',
-    subtitle: 'Multi-chain browser & mobile wallet',
-    badgeColor: '#ab9ff2',
-    monogram: 'PH',
+    subtitle: 'Multi-chain browser wallet',
+    logoSvg: LOGOS.phantom,
     rdnsMatches: ['app.phantom'],
     installUrl: 'https://phantom.app/download',
-    mobileDeepLink: (url) => `https://phantom.app/ul/browse/${encodeURIComponent(url)}`,
     mode: 'injected',
     matchLegacy: () =>
       window.phantom?.ethereum ??
@@ -183,26 +203,25 @@ const WALLET_CATALOG: CatalogWalletItem[] = [
       null,
   },
   {
-    id: 'rabby',
-    name: 'Rabby Wallet',
-    subtitle: 'Security-focused EVM browser wallet',
-    badgeColor: '#7084ff',
-    monogram: 'RB',
-    rdnsMatches: ['io.rabby'],
-    installUrl: 'https://rabby.io/',
+    id: 'okx',
+    name: 'OKX Wallet',
+    subtitle: 'Web3 wallet extension',
+    logoSvg: LOGOS.okx,
+    rdnsMatches: ['com.okex.wallet'],
+    installUrl: 'https://www.okx.com/web3',
     mode: 'injected',
-    matchLegacy: () => getInjectedProviders().find((p) => Boolean(p.isRabby)) ?? null,
+    matchLegacy: () =>
+      window.okxwallet ??
+      getInjectedProviders().find((p) => Boolean(p.isOkxWallet)) ??
+      null,
   },
   {
     id: 'trust',
     name: 'Trust Wallet',
-    subtitle: 'Mobile & browser crypto wallet',
-    badgeColor: '#0500ff',
-    monogram: 'TW',
+    subtitle: 'Browser & mobile wallet',
+    logoSvg: LOGOS.trust,
     rdnsMatches: ['com.trustwallet.app'],
     installUrl: 'https://trustwallet.com/download',
-    mobileDeepLink: (url) =>
-      `https://link.trustwallet.com/open_url?coin_id=8453&url=${encodeURIComponent(url)}`,
     mode: 'injected',
     matchLegacy: () =>
       window.trustwallet ??
@@ -213,28 +232,11 @@ const WALLET_CATALOG: CatalogWalletItem[] = [
     id: 'rainbow',
     name: 'Rainbow',
     subtitle: 'Ethereum & Base wallet',
-    badgeColor: '#174299',
-    monogram: 'RN',
+    logoSvg: LOGOS.rainbow,
     rdnsMatches: ['me.rainbow'],
     installUrl: 'https://rainbow.me/download',
     mode: 'injected',
     matchLegacy: () => getInjectedProviders().find((p) => Boolean(p.isRainbow)) ?? null,
-  },
-  {
-    id: 'okx',
-    name: 'OKX Wallet',
-    subtitle: 'Web3 multi-chain wallet',
-    badgeColor: '#111111',
-    monogram: 'OK',
-    rdnsMatches: ['com.okex.wallet'],
-    installUrl: 'https://www.okx.com/web3',
-    mobileDeepLink: (url) =>
-      `okx://wallet/dapp/url?dappUrl=${encodeURIComponent(url)}`,
-    mode: 'injected',
-    matchLegacy: () =>
-      window.okxwallet ??
-      getInjectedProviders().find((p) => Boolean(p.isOkxWallet)) ??
-      null,
   },
 ];
 
@@ -268,7 +270,6 @@ function listExtraDetectedWallets(): DiscoveredWallet[] {
       extras.push(w);
     }
   }
-  // If a generic window.ethereum exists and didn't match any catalog item or EIP-6963 wallet
   if (extras.length === 0 && claimedIds.size === 0 && typeof window !== 'undefined' && window.ethereum) {
     extras.push({
       id: 'browser-wallet',
@@ -277,6 +278,35 @@ function listExtraDetectedWallets(): DiscoveredWallet[] {
     });
   }
   return extras;
+}
+
+function randomNonceHex(): string {
+  const bytes = new Uint8Array(8);
+  crypto.getRandomValues(bytes);
+  return Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+}
+
+function buildSignInMessage(address?: string): { message: string; issuedAt: string } {
+  const issuedAt = new Date().toISOString();
+  const domain = typeof window !== 'undefined' ? window.location.host : 'lid-v01.onrender.com';
+  const nonce = randomNonceHex();
+  const lines = [
+    'Sign in to LID v0.1 Protocol',
+    '',
+    `Domain: ${domain}`,
+    ...(address ? [`Wallet: ${address}`] : []),
+    'Network: Base Mainnet (Chain ID 8453)',
+    `Nonce: ${nonce}`,
+    `Issued At: ${issuedAt}`,
+    '',
+    'This signature is free (no gas) and only verifies wallet ownership.',
+  ];
+  return { message: lines.join('\n'), issuedAt };
+}
+
+function utf8ToHex(str: string): string {
+  const bytes = new TextEncoder().encode(str);
+  return `0x${Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('')}`;
 }
 
 function getCoinbaseSmartWalletProvider(): Eip1193Provider {
@@ -314,7 +344,71 @@ async function resolveWalletConnectProjectId(): Promise<string | null> {
   return null;
 }
 
-async function connectWalletConnect(projectId: string): Promise<ConnectedWallet> {
+async function connectMetaMaskSdk(
+  onDisplayUri: (uri: string) => void,
+  onStatus: (msg: string) => void,
+): Promise<ConnectedWallet> {
+  onStatus('Starting MetaMask secure pairing…');
+  const { createEVMClient } = await import('@metamask/connect-evm');
+  const { message, issuedAt } = buildSignInMessage();
+
+  const client = await createEVMClient({
+    dapp: {
+      name: 'LID v0.1 Protocol',
+      url: window.location.origin,
+    },
+    api: {
+      supportedNetworks: {
+        '0x2105': BASE_PUBLIC_RPC_URL,
+        '0x1': 'https://ethereum-rpc.publicnode.com',
+      },
+    },
+    ui: {
+      headless: true,
+      preferExtension: true,
+      showInstallModal: false,
+    },
+    mobile: {
+      useDeeplink: true,
+    },
+    eventHandlers: {
+      displayUri: (uri: string) => {
+        onDisplayUri(uri);
+      },
+    },
+    skipAutoAnnounce: true,
+  });
+
+  onStatus('Approve Connect & Sign in your MetaMask app…');
+  const result = await client.connectAndSign({
+    message,
+    chainIds: ['0x2105'],
+  });
+
+  const address = result.accounts?.[0];
+  if (!address) {
+    throw new Error('MetaMask connection was cancelled.');
+  }
+
+  const provider = client.getProvider() as unknown as Eip1193Provider;
+  const usdcBalanceFormatted = await fetchBaseUsdcBalance(provider, address).catch(() => '— USDC');
+  activeProvider = provider;
+  activeDisconnectFn = () => client.disconnect();
+  cachedWallet = {
+    address,
+    chainIdHex: BASE_CHAIN_ID_HEX,
+    usdcBalanceFormatted,
+    walletName: 'MetaMask',
+    signature: result.signature,
+    signedAt: issuedAt,
+  };
+  return cachedWallet;
+}
+
+async function connectWalletConnect(
+  projectId: string,
+  onStatus: (msg: string) => void,
+): Promise<ConnectedWallet> {
   const { EthereumProvider } = await import('@walletconnect/ethereum-provider');
   const provider = await EthereumProvider.init({
     projectId,
@@ -325,15 +419,16 @@ async function connectWalletConnect(projectId: string): Promise<ConnectedWallet>
       [BASE_CHAIN_ID_NUM]: BASE_PUBLIC_RPC_URL,
     },
     metadata: {
-      name: 'LID v0.1 — Safe AI + Human Escrow',
+      name: 'LID v0.1 Protocol',
       description: 'Agent-First Task, Verification & Base Mainnet USDC Escrow Protocol',
       url: window.location.origin,
       icons: [],
     },
   });
 
+  onStatus('Scan QR code or approve in your mobile wallet…');
   await provider.enable();
-  return connectWithProvider(provider as unknown as Eip1193Provider, 'WalletConnect');
+  return connectAndSignWithProvider(provider as unknown as Eip1193Provider, 'WalletConnect', onStatus);
 }
 
 async function basePublicRpc<T>(method: string, params: unknown[]): Promise<T> {
@@ -408,30 +503,67 @@ export async function fetchBaseUsdcBalance(
   return `${whole.toLocaleString('en-US')}.${String(cents).padStart(2, '0')} USDC`;
 }
 
-export async function connectWithProvider(
+/**
+ * Connects an EIP-1193 wallet, switches to Base Mainnet (8453), and immediately
+ * requests a gas-free personal_sign ownership signature (Hyperliquid-style Connect + Sign).
+ */
+export async function connectAndSignWithProvider(
   provider: Eip1193Provider,
   walletName: string,
+  onStatus?: (msg: string) => void,
 ): Promise<ConnectedWallet> {
+  onStatus?.(`Step 1/2: Approve connection in ${walletName}…`);
   const accounts = (await provider.request({ method: 'eth_requestAccounts' })) as string[];
   const address = accounts?.[0];
   if (!address) {
     throw new Error('Wallet connection cancelled.');
   }
+
   await ensureBaseMainnet(provider);
+
+  onStatus?.(`Step 2/2: Tap "Sign" in ${walletName} to verify wallet ownership (free, no gas)…`);
+  const { message, issuedAt } = buildSignInMessage(address);
+  let signature = '';
+  try {
+    signature = (await provider.request({
+      method: 'personal_sign',
+      params: [utf8ToHex(message), address],
+    })) as string;
+  } catch (err) {
+    const code = (err as { code?: number })?.code;
+    if (code === 4001) {
+      throw new Error('Signature request rejected in wallet.');
+    }
+    // Retry with plain UTF-8 message for wallets that don't decode hex personal_sign
+    signature = (await provider.request({
+      method: 'personal_sign',
+      params: [message, address],
+    })) as string;
+  }
+
+  if (!signature || typeof signature !== 'string') {
+    throw new Error('Wallet did not return a valid ownership signature.');
+  }
+
   const usdcBalanceFormatted = await fetchBaseUsdcBalance(provider, address).catch(() => '— USDC');
   activeProvider = provider;
+  activeDisconnectFn = provider.disconnect ? () => provider.disconnect!() : null;
   cachedWallet = {
     address,
     chainIdHex: BASE_CHAIN_ID_HEX,
     usdcBalanceFormatted,
     walletName,
+    signature,
+    signedAt: issuedAt,
   };
   return cachedWallet;
 }
 
-export async function connectCoinbaseSmartWallet(): Promise<ConnectedWallet> {
+export async function connectCoinbaseSmartWallet(
+  onStatus?: (msg: string) => void,
+): Promise<ConnectedWallet> {
   const provider = getCoinbaseSmartWalletProvider();
-  return connectWithProvider(provider, 'Coinbase Wallet');
+  return connectAndSignWithProvider(provider, 'Coinbase Wallet', onStatus);
 }
 
 function escapeHtml(text: string): string {
@@ -449,11 +581,12 @@ function isMobileBrowser(): boolean {
 }
 
 /**
- * Hyperliquid-style multi-wallet selector modal:
- * - Lists MetaMask, Coinbase Wallet (Smart Wallet Passkey + Extension), WalletConnect (QR 300+ wallets),
- *   Phantom, Rabby, Trust Wallet, Rainbow, OKX Wallet, plus any other EIP-6963 browser wallet.
- * - Detected browser extensions float to the top with a green "Detected" pill.
- * - Uninstalled wallets offer 1-click Mobile App deep link or Download link right inside the modal.
+ * Hyperliquid-style sleek dark obsidian & mint-teal "Connect" modal:
+ * - MetaMask uses @metamask/connect-evm connectAndSign (opens native MetaMask Connect + Sign prompt
+ *   directly on mobile — NEVER opens MetaMask's in-app browser! — or shows a scannable QR code on desktop).
+ * - Coinbase Wallet supports Passkey / Face ID Smart Wallet (zero extension) + Sign.
+ * - WalletConnect supports 300+ mobile wallets via QR code + Sign.
+ * - Every wallet completes a gas-free ownership signature (personal_sign) on connect.
  */
 export function openWalletPickerModal(onChange?: () => void): Promise<ConnectedWallet | null> {
   return new Promise((resolve) => {
@@ -464,8 +597,6 @@ export function openWalletPickerModal(onChange?: () => void): Promise<ConnectedW
     }
 
     const existing = getConnectedWallet();
-    const hostPath = `${window.location.host}${window.location.pathname}${window.location.hash}`;
-    const currentUrl = window.location.href;
     const mobile = isMobileBrowser();
     const isIframe = (() => {
       try {
@@ -477,7 +608,7 @@ export function openWalletPickerModal(onChange?: () => void): Promise<ConnectedW
 
     const backdrop = document.createElement('div');
     backdrop.id = 'lid-wallet-modal';
-    backdrop.className = 'modal-backdrop';
+    backdrop.className = 'hl-modal-backdrop';
 
     const close = (result: ConnectedWallet | null) => {
       backdrop.remove();
@@ -486,30 +617,34 @@ export function openWalletPickerModal(onChange?: () => void): Promise<ConnectedW
 
     if (existing) {
       backdrop.innerHTML = `
-        <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="wallet-modal-title">
-          <div class="modal-head">
+        <div class="hl-modal-card" role="dialog" aria-modal="true" aria-labelledby="wallet-modal-title">
+          <div class="hl-modal-head">
             <div>
-              <h3 id="wallet-modal-title">Connected Wallet</h3>
-              <p class="modal-sub">${escapeHtml(existing.walletName)} &middot; Base Mainnet (Chain ID 8453)</p>
+              <h3 id="wallet-modal-title">Wallet Connected</h3>
+              <p class="hl-modal-sub">${escapeHtml(existing.walletName)} &middot; Base Mainnet (8453) &middot; <span class="hl-mint-text">Verified Signature</span></p>
             </div>
-            <button id="wallet-modal-close" class="btn btn-sm" type="button" aria-label="Close">Close</button>
+            <button id="wallet-modal-close" class="hl-close-btn" type="button" aria-label="Close">&times;</button>
           </div>
 
-          <div class="wallet-connected-box">
-            <div class="kv-row">
-              <span class="kv-key">Address</span>
-              <span class="kv-val mono">${escapeHtml(existing.address)}</span>
+          <div class="hl-connected-box">
+            <div class="hl-kv">
+              <span>Address</span>
+              <strong class="mono">${escapeHtml(existing.address)}</strong>
             </div>
-            <div class="kv-row">
-              <span class="kv-key">Base USDC Balance</span>
-              <span class="kv-val mono"><strong>${escapeHtml(existing.usdcBalanceFormatted)}</strong></span>
+            <div class="hl-kv">
+              <span>Base USDC</span>
+              <strong class="mono hl-mint-text">${escapeHtml(existing.usdcBalanceFormatted)}</strong>
+            </div>
+            <div class="hl-kv">
+              <span>Sign Proof</span>
+              <span class="mono hl-dim">${escapeHtml(shortAddress(existing.signature))}</span>
             </div>
           </div>
 
-          <div class="btn-row" style="margin-top:16px;">
-            <button id="btn-copy-wallet-addr" class="btn btn-sm" type="button">Copy Address</button>
-            <a class="btn btn-sm" href="${BASE_EXPLORER_URL}/address/${encodeURIComponent(existing.address)}" target="_blank" rel="noopener noreferrer">View on BaseScan &#8599;</a>
-            <button id="btn-disconnect-wallet" class="btn btn-sm btn-danger" type="button" style="margin-left:auto;">Disconnect</button>
+          <div class="hl-btn-row">
+            <button id="btn-copy-wallet-addr" class="hl-action-btn" type="button">Copy Address</button>
+            <a class="hl-action-btn" href="${BASE_EXPLORER_URL}/address/${encodeURIComponent(existing.address)}" target="_blank" rel="noopener noreferrer">BaseScan &#8599;</a>
+            <button id="btn-disconnect-wallet" class="hl-action-btn hl-danger-btn" type="button">Disconnect</button>
           </div>
         </div>
       `;
@@ -537,14 +672,12 @@ export function openWalletPickerModal(onChange?: () => void): Promise<ConnectedW
       return;
     }
 
-    // Build sorted Hyperliquid-style wallet rows
     interface WalletRow {
       key: string;
       name: string;
       subtitle: string;
       iconUrl?: string;
-      badgeColor: string;
-      monogram: string;
+      logoSvg?: string;
       pillText: string;
       pillKind: 'detected' | 'ready' | 'qr' | 'install';
       catalog?: CatalogWalletItem;
@@ -553,16 +686,13 @@ export function openWalletPickerModal(onChange?: () => void): Promise<ConnectedW
 
     const rows: WalletRow[] = [];
 
-    // Extra EIP-6963 wallets not in static catalog (e.g. Brave, Zerion, Uniswap Wallet)
     for (const extra of listExtraDetectedWallets()) {
       rows.push({
         key: `extra:${extra.id}`,
         name: extra.name,
-        subtitle: 'Detected in your browser',
+        subtitle: 'Detected in browser · Connect & Sign',
         iconUrl: extra.icon,
-        badgeColor: '#17191e',
-        monogram: extra.name.slice(0, 2).toUpperCase(),
-        pillText: 'Detected',
+        pillText: 'Installed',
         pillKind: 'detected',
         detected: extra,
       });
@@ -570,21 +700,21 @@ export function openWalletPickerModal(onChange?: () => void): Promise<ConnectedW
 
     for (const item of WALLET_CATALOG) {
       const detected = findDetectedProviderForCatalogItem(item);
-      let pillText = 'Get / Mobile';
+      let pillText = 'Extension';
       let pillKind: WalletRow['pillKind'] = 'install';
 
       if (detected) {
-        pillText = 'Detected';
+        pillText = 'Installed';
         pillKind = 'detected';
+      } else if (item.mode === 'metamask') {
+        pillText = mobile ? 'App · Sign' : 'QR · Sign';
+        pillKind = 'ready';
       } else if (item.mode === 'coinbase') {
-        pillText = 'Passkey Ready';
+        pillText = 'Passkey';
         pillKind = 'ready';
       } else if (item.mode === 'walletconnect') {
-        pillText = 'QR · 300+ Apps';
+        pillText = 'QR · 300+';
         pillKind = 'qr';
-      } else if (mobile && item.mobileDeepLink) {
-        pillText = 'Open App';
-        pillKind = 'ready';
       }
 
       rows.push({
@@ -592,8 +722,7 @@ export function openWalletPickerModal(onChange?: () => void): Promise<ConnectedW
         name: item.name,
         subtitle: item.subtitle,
         iconUrl: detected?.icon,
-        badgeColor: item.badgeColor,
-        monogram: item.monogram,
+        logoSvg: item.logoSvg,
         pillText,
         pillKind,
         catalog: item,
@@ -601,64 +730,67 @@ export function openWalletPickerModal(onChange?: () => void): Promise<ConnectedW
       });
     }
 
-    // Sort: Detected first, then Passkey Ready / QR, then Get/Install
+    // Hyperliquid order: Installed extensions first, then MetaMask, Coinbase, WalletConnect, then others
     const rank = { detected: 0, ready: 1, qr: 2, install: 3 };
     rows.sort((a, b) => rank[a.pillKind] - rank[b.pillKind]);
 
     backdrop.innerHTML = `
-      <div class="modal-card modal-wallet-picker" role="dialog" aria-modal="true" aria-labelledby="wallet-modal-title">
-        <div class="modal-head">
+      <div class="hl-modal-card" role="dialog" aria-modal="true" aria-labelledby="wallet-modal-title">
+        <div class="hl-modal-head">
           <div>
-            <h3 id="wallet-modal-title">Connect a Wallet</h3>
-            <p class="modal-sub">Choose your wallet to send &amp; receive real USDC on Base Mainnet (Chain 8453).</p>
+            <h3 id="wallet-modal-title">Connect</h3>
+            <p class="hl-modal-sub">Connect your wallet &amp; sign a gas-free message to verify ownership on Base Mainnet.</p>
           </div>
-          <button id="wallet-modal-close" class="btn btn-sm" type="button" aria-label="Close">Close</button>
+          <button id="wallet-modal-close" class="hl-close-btn" type="button" aria-label="Close">&times;</button>
         </div>
 
         ${
           isIframe
-            ? `<div class="alert alert-warn" style="margin-bottom:12px;">
-                 <strong>Preview frame notice:</strong> Wallet extensions &amp; popups can be blocked inside embedded previews. For best results, open <strong>${escapeHtml(window.location.origin)}</strong> in a regular browser tab.
+            ? `<div class="hl-notice hl-notice-warn">
+                 Open <strong>${escapeHtml(window.location.origin)}</strong> in a regular browser tab if popups or extensions are blocked in this preview frame.
                </div>`
             : ''
         }
 
-        <div id="wallet-modal-status" class="alert alert-info" style="display:none;margin-bottom:12px;"></div>
-        <div id="wallet-modal-error" class="alert alert-error" style="display:none;margin-bottom:12px;"></div>
-        <div id="wallet-modal-panel" style="display:none;margin-bottom:12px;"></div>
+        <div id="hl-status" class="hl-notice hl-notice-info" style="display:none;"></div>
+        <div id="hl-error" class="hl-notice hl-notice-error" style="display:none;"></div>
+        <div id="hl-panel" style="display:none;"></div>
 
-        <div class="wallet-grid">
+        <div id="hl-wallet-list" class="hl-wallet-list">
           ${rows
             .map(
               (r, idx) => `
-                <button class="wallet-row-btn" data-row-idx="${idx}" type="button">
-                  ${
-                    r.iconUrl
-                      ? `<img class="wallet-option-icon" src="${escapeHtml(r.iconUrl)}" alt="" />`
-                      : `<div class="wallet-option-icon" style="background:${escapeHtml(r.badgeColor)};">${escapeHtml(r.monogram)}</div>`
-                  }
-                  <div class="wallet-option-body">
-                    <div class="wallet-option-name">${escapeHtml(r.name)}</div>
-                    <div class="wallet-option-desc">${escapeHtml(r.subtitle)}</div>
+                <button class="hl-wallet-row" data-row-idx="${idx}" type="button">
+                  <div class="hl-wallet-icon">
+                    ${
+                      r.iconUrl
+                        ? `<img src="${escapeHtml(r.iconUrl)}" alt="" width="32" height="32" />`
+                        : r.logoSvg ?? `<span class="hl-mono-icon">${escapeHtml(r.name.slice(0, 2).toUpperCase())}</span>`
+                    }
                   </div>
-                  <span class="wallet-pill wallet-pill-${r.pillKind}">${escapeHtml(r.pillText)}</span>
+                  <div class="hl-wallet-meta">
+                    <div class="hl-wallet-name">${escapeHtml(r.name)}</div>
+                    <div class="hl-wallet-desc">${escapeHtml(r.subtitle)}</div>
+                  </div>
+                  <span class="hl-pill hl-pill-${r.pillKind}">${escapeHtml(r.pillText)}</span>
                 </button>
               `,
             )
             .join('')}
         </div>
 
-        <p class="wallet-footer-note">
-          Non-custodial: LID never holds your private keys. Every real USDC payout is signed directly by your wallet.
-        </p>
+        <div class="hl-modal-footer">
+          Base Mainnet (Chain ID 8453) &middot; Gas-free Connect &amp; Sign &middot; Self-custodial
+        </div>
       </div>
     `;
 
     document.body.appendChild(backdrop);
 
-    const statusBox = backdrop.querySelector<HTMLDivElement>('#wallet-modal-status')!;
-    const errBox = backdrop.querySelector<HTMLDivElement>('#wallet-modal-error')!;
-    const panelBox = backdrop.querySelector<HTMLDivElement>('#wallet-modal-panel')!;
+    const statusBox = backdrop.querySelector<HTMLDivElement>('#hl-status')!;
+    const errBox = backdrop.querySelector<HTMLDivElement>('#hl-error')!;
+    const panelBox = backdrop.querySelector<HTMLDivElement>('#hl-panel')!;
+    const listBox = backdrop.querySelector<HTMLDivElement>('#hl-wallet-list')!;
 
     const clearNotices = () => {
       statusBox.style.display = 'none';
@@ -678,9 +810,15 @@ export function openWalletPickerModal(onChange?: () => void): Promise<ConnectedW
     };
 
     const setBusy = (busy: boolean) => {
-      backdrop.querySelectorAll<HTMLButtonElement>('.wallet-row-btn').forEach((b) => {
+      backdrop.querySelectorAll<HTMLButtonElement>('.hl-wallet-row').forEach((b) => {
         b.disabled = busy;
       });
+    };
+
+    const showBackToList = () => {
+      panelBox.style.display = 'none';
+      listBox.style.display = 'flex';
+      setBusy(false);
     };
 
     backdrop.addEventListener('click', (e) => {
@@ -688,28 +826,77 @@ export function openWalletPickerModal(onChange?: () => void): Promise<ConnectedW
     });
     backdrop.querySelector('#wallet-modal-close')?.addEventListener('click', () => close(null));
 
-    const showWalletConnectSetupPanel = () => {
+    const renderMetaMaskQrOrDeepLink = async (uri: string) => {
+      listBox.style.display = 'none';
       panelBox.style.display = 'block';
+      let qrDataUrl = '';
+      try {
+        qrDataUrl = await QRCode.toDataURL(uri, {
+          width: 220,
+          margin: 2,
+          color: { dark: '#0b1418', light: '#ffffff' },
+        });
+      } catch {
+        // ignore QR generation errors
+      }
+
       panelBox.innerHTML = `
-        <div class="wallet-subpanel">
-          <div class="wallet-subpanel-title">Connect via WalletConnect QR (300+ Mobile Wallets)</div>
-          <p class="wallet-helper-note">
-            To show a live WalletConnect QR code, paste a free Project ID from
-            <a href="https://cloud.reown.com" target="_blank" rel="noopener noreferrer">cloud.reown.com</a>
-            (or set <code>LID_WALLETCONNECT_PROJECT_ID</code> on Render):
+        <div class="hl-qr-card">
+          <div class="hl-qr-title">Approve Connect &amp; Sign in MetaMask</div>
+          <p class="hl-qr-sub">
+            ${
+              mobile
+                ? 'Tap the button below to open MetaMask straight to the <strong>Connect &amp; Sign</strong> prompt (not the browser), then return here.'
+                : 'Scan this QR code with the <strong>MetaMask mobile app</strong> to open the native Connect &amp; Sign prompt.'
+            }
           </p>
-          <div class="inline-form-row">
-            <input id="wc-project-id-input" class="mono" type="text" placeholder="Paste Reown / WalletConnect Project ID" />
-            <button id="btn-wc-start" class="btn btn-sm btn-primary" type="button">Show QR</button>
-          </div>
-          <div class="wallet-section-label" style="margin-top:10px;">Or open directly in a mobile wallet app</div>
-          <div class="btn-row" style="margin-top:6px;">
-            <a class="btn btn-sm" href="https://metamask.app.link/dapp/${encodeURIComponent(hostPath)}" target="_blank" rel="noopener noreferrer">MetaMask App &#8599;</a>
-            <a class="btn btn-sm" href="https://go.cb-w.com/dapp?cb_url=${encodeURIComponent(currentUrl)}" target="_blank" rel="noopener noreferrer">Coinbase App &#8599;</a>
-            <a class="btn btn-sm" href="https://link.trustwallet.com/open_url?coin_id=8453&url=${encodeURIComponent(currentUrl)}" target="_blank" rel="noopener noreferrer">Trust App &#8599;</a>
+          ${
+            !mobile && qrDataUrl
+              ? `<div class="hl-qr-wrap"><img src="${qrDataUrl}" alt="MetaMask Connect QR Code" width="220" height="220" /></div>`
+              : ''
+          }
+          <div class="hl-btn-row" style="justify-content:center;">
+            ${
+              mobile
+                ? `<a class="hl-primary-btn" href="${escapeHtml(uri)}">Open MetaMask to Sign &#8599;</a>`
+                : ''
+            }
+            <button id="btn-hl-back" class="hl-action-btn" type="button">Back to Wallets</button>
           </div>
         </div>
       `;
+
+      panelBox.querySelector('#btn-hl-back')?.addEventListener('click', () => {
+        clearNotices();
+        showBackToList();
+      });
+    };
+
+    const showWalletConnectSetupPanel = () => {
+      listBox.style.display = 'none';
+      panelBox.style.display = 'block';
+      panelBox.innerHTML = `
+        <div class="hl-qr-card" style="text-align:left;">
+          <div class="hl-qr-title">WalletConnect QR (300+ Wallets)</div>
+          <p class="hl-qr-sub">
+            Paste a free Reown / WalletConnect Project ID from
+            <a class="hl-link" href="https://cloud.reown.com" target="_blank" rel="noopener noreferrer">cloud.reown.com</a>
+            (or set <code>LID_WALLETCONNECT_PROJECT_ID</code> on Render) to show a live QR code for Trust, Rainbow, Phantom, Ledger, OKX &amp; more:
+          </p>
+          <div class="hl-input-row">
+            <input id="wc-project-id-input" class="hl-input mono" type="text" placeholder="Paste Reown Project ID…" />
+            <button id="btn-wc-start" class="hl-primary-btn" type="button">Open QR</button>
+          </div>
+          <div class="hl-btn-row" style="margin-top:12px;">
+            <button id="btn-hl-back" class="hl-action-btn" type="button">Back to Wallets</button>
+          </div>
+        </div>
+      `;
+
+      panelBox.querySelector('#btn-hl-back')?.addEventListener('click', () => {
+        clearNotices();
+        showBackToList();
+      });
 
       panelBox.querySelector('#btn-wc-start')?.addEventListener('click', async () => {
         const input = panelBox.querySelector<HTMLInputElement>('#wc-project-id-input');
@@ -721,12 +908,11 @@ export function openWalletPickerModal(onChange?: () => void): Promise<ConnectedW
         try {
           localStorage.setItem(WC_PROJECT_ID_STORAGE_KEY, pid);
         } catch {
-          // ignore storage errors
+          // ignore
         }
         setBusy(true);
-        setStatus('Opening WalletConnect QR modal…');
         try {
-          const wallet = await connectWalletConnect(pid);
+          const wallet = await connectWalletConnect(pid, setStatus);
           onChange?.();
           close(wallet);
         } catch (err) {
@@ -736,25 +922,25 @@ export function openWalletPickerModal(onChange?: () => void): Promise<ConnectedW
       });
     };
 
-    const showInstallOrMobilePanel = (item: CatalogWalletItem) => {
-      const deepLink = item.mobileDeepLink?.(currentUrl, hostPath);
+    const showInstallPanel = (item: CatalogWalletItem) => {
+      listBox.style.display = 'none';
       panelBox.style.display = 'block';
       panelBox.innerHTML = `
-        <div class="wallet-subpanel">
-          <div class="wallet-subpanel-title">${escapeHtml(item.name)} isn't installed in this browser</div>
-          <p class="wallet-helper-note">
-            Install the ${escapeHtml(item.name)} browser extension, open this site inside the ${escapeHtml(item.name)} mobile app, or use <strong>Coinbase Wallet (Passkey)</strong> with no extension needed.
+        <div class="hl-qr-card" style="text-align:left;">
+          <div class="hl-qr-title">${escapeHtml(item.name)} is not detected in this browser</div>
+          <p class="hl-qr-sub">
+            Install the ${escapeHtml(item.name)} browser extension, OR go back and pick <strong>MetaMask</strong> (native mobile Connect &amp; Sign), <strong>Coinbase Wallet</strong> (Passkey), or <strong>WalletConnect QR</strong>.
           </p>
-          <div class="btn-row" style="margin-top:8px;">
-            <a class="btn btn-sm btn-primary" href="${escapeHtml(item.installUrl)}" target="_blank" rel="noopener noreferrer">Install ${escapeHtml(item.name)} &#8599;</a>
-            ${
-              deepLink
-                ? `<a class="btn btn-sm" href="${escapeHtml(deepLink)}" target="_blank" rel="noopener noreferrer">Open ${escapeHtml(item.name)} Mobile &#8599;</a>`
-                : ''
-            }
+          <div class="hl-btn-row" style="margin-top:12px;">
+            <a class="hl-primary-btn" href="${escapeHtml(item.installUrl)}" target="_blank" rel="noopener noreferrer">Install ${escapeHtml(item.name)} &#8599;</a>
+            <button id="btn-hl-back" class="hl-action-btn" type="button">Back to Wallets</button>
           </div>
         </div>
       `;
+      panelBox.querySelector('#btn-hl-back')?.addEventListener('click', () => {
+        clearNotices();
+        showBackToList();
+      });
     };
 
     backdrop.querySelectorAll<HTMLButtonElement>('[data-row-idx]').forEach((btn) => {
@@ -762,14 +948,12 @@ export function openWalletPickerModal(onChange?: () => void): Promise<ConnectedW
         const row = rows[Number(btn.dataset.rowIdx)];
         if (!row) return;
         clearNotices();
-        panelBox.style.display = 'none';
 
-        // 1. If a browser provider was detected for this wallet, connect directly!
+        // 1. Detected browser extension -> Connect + Sign directly!
         if (row.detected) {
           setBusy(true);
-          setStatus(`Connecting to ${row.name}… Approve the prompt in your wallet.`);
           try {
-            const wallet = await connectWithProvider(row.detected.provider, row.name);
+            const wallet = await connectAndSignWithProvider(row.detected.provider, row.name, setStatus);
             onChange?.();
             close(wallet);
           } catch (err) {
@@ -779,25 +963,41 @@ export function openWalletPickerModal(onChange?: () => void): Promise<ConnectedW
           return;
         }
 
-        // 2. Coinbase Smart Wallet (Passkey / Face ID — works with ZERO browser extension!)
-        if (row.catalog?.mode === 'coinbase') {
+        // 2. MetaMask (no extension) -> Official @metamask/connect-evm connectAndSign (NO in-app browser redirect!)
+        if (row.catalog?.mode === 'metamask') {
           setBusy(true);
-          setStatus('Opening Coinbase Smart Wallet… Complete Face ID / Passkey or sign in.');
           try {
-            const wallet = await connectCoinbaseSmartWallet();
+            const wallet = await connectMetaMaskSdk(
+              (uri) => {
+                void renderMetaMaskQrOrDeepLink(uri);
+              },
+              setStatus,
+            );
             onChange?.();
             close(wallet);
           } catch (err) {
-            setBusy(false);
-            const msg = (err as Error).message || 'Could not open Coinbase Smart Wallet.';
-            setError(
-              `${msg} (Make sure popups are allowed for this site, or open ${window.location.origin} in a regular browser tab.)`,
-            );
+            showBackToList();
+            setError((err as Error).message || 'MetaMask Connect & Sign was cancelled or timed out.');
           }
           return;
         }
 
-        // 3. WalletConnect QR (300+ Mobile Wallets)
+        // 3. Coinbase Wallet (Smart Wallet Passkey / Face ID + Sign)
+        if (row.catalog?.mode === 'coinbase') {
+          setBusy(true);
+          try {
+            const wallet = await connectCoinbaseSmartWallet(setStatus);
+            onChange?.();
+            close(wallet);
+          } catch (err) {
+            setBusy(false);
+            const msg = (err as Error).message || 'Could not connect Coinbase Wallet.';
+            setError(`${msg} (Ensure popups are allowed for this site.)`);
+          }
+          return;
+        }
+
+        // 4. WalletConnect QR (300+ wallets + Sign)
         if (row.catalog?.mode === 'walletconnect') {
           setStatus('Checking WalletConnect configuration…');
           const projectId = await resolveWalletConnectProjectId();
@@ -807,9 +1007,8 @@ export function openWalletPickerModal(onChange?: () => void): Promise<ConnectedW
             return;
           }
           setBusy(true);
-          setStatus('Opening WalletConnect QR code… Scan with your mobile wallet app.');
           try {
-            const wallet = await connectWalletConnect(projectId);
+            const wallet = await connectWalletConnect(projectId, setStatus);
             onChange?.();
             close(wallet);
           } catch (err) {
@@ -819,13 +1018,9 @@ export function openWalletPickerModal(onChange?: () => void): Promise<ConnectedW
           return;
         }
 
-        // 4. Uninstalled browser wallet -> on mobile deep-link directly, on desktop show install/mobile options
+        // 5. Other uninstalled extension -> show install / alternatives panel
         if (row.catalog) {
-          if (mobile && row.catalog.mobileDeepLink) {
-            window.location.href = row.catalog.mobileDeepLink(currentUrl, hostPath);
-            return;
-          }
-          showInstallOrMobilePanel(row.catalog);
+          showInstallPanel(row.catalog);
         }
       });
     });
