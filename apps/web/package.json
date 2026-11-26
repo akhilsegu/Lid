@@ -13,9 +13,13 @@
     "@coinbase/wallet-sdk": "^4.4.0",
     "@lid/protocol": "workspace:*",
     "@metamask/connect-evm": "^2.1.1",
+    "@reown/appkit": "1.8.19",
+    "@reown/appkit-adapter-wagmi": "1.8.19",
+    "@wagmi/core": "^3.6.9",
     "@walletconnect/ethereum-provider": "^2.26.0",
     "buffer": "^6.0.3",
-    "qrcode": "^1.5.4"
+    "qrcode": "^1.5.4",
+    "viem": "^2.58.6"
   },
   "devDependencies": {
     "@types/qrcode": "^1.5.6",

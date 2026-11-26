@@ -11,3 +11,5 @@ services:
         value: /tmp/lid.db
       - key: LID_SWEEP_INTERVAL_MS
         value: "30000"
+      - key: LID_WALLETCONNECT_PROJECT_ID
+        sync: false
