@@ -9,6 +9,7 @@ import { createParticipantRoutes } from './routes/participants.js';
 import { createOrgRoutes } from './routes/orgs.js';
 import { createTaskRoutes } from './routes/tasks.js';
 import { createMaintenanceRoutes } from './routes/maintenance.js';
+import { registerRemoteMcpAndDiscovery } from './routes/mcp.js';
 
 export * from './service.js';
 export * from './gates.js';
@@ -89,6 +90,9 @@ export function createLidApp(options: CreateLidAppOptions = {}) {
     const task = service.getTaskByWorkerLinkToken(token);
     return c.json({ task });
   });
+
+  // Remote Streamable HTTP MCP endpoint (/mcp) & /.well-known/lid.json agent manifest
+  registerRemoteMcpAndDiscovery(app);
 
   return { app, service, db };
 }

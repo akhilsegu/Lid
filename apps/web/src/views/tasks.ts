@@ -53,14 +53,31 @@ export async function renderTasksAndAgentsView(
   const tasks = tasksRes.tasks;
   const participants = participantsRes.participants;
 
-  const mcpSnippet = JSON.stringify(
+  const origin = getApiOrigin();
+  const remoteMcpUrl = `${origin}/mcp`;
+  const discoveryUrl = `${origin}/.well-known/lid.json`;
+
+  const remoteMcpSnippet = JSON.stringify(
     {
       mcpServers: {
         'lid-protocol': {
+          type: 'http',
+          url: remoteMcpUrl,
+        },
+      },
+    },
+    null,
+    2,
+  );
+
+  const stdioMcpSnippet = JSON.stringify(
+    {
+      mcpServers: {
+        'lid-protocol-stdio': {
           command: 'pnpm',
           args: ['--filter', '@lid/mcp', 'start'],
           env: {
-            LID_API_URL: getApiOrigin(),
+            LID_API_URL: origin,
           },
         },
       },
@@ -220,20 +237,47 @@ export async function renderTasksAndAgentsView(
         <section class="panel">
           <div class="panel-header">
             <div>
-              <h2 class="panel-title">Connect AI Agents via MCP</h2>
-              <p class="panel-sub">Expose all 7 LID tools natively to Claude Desktop, Cursor, or any MCP-compatible agent.</p>
+              <h2 class="panel-title">Connect AI Agents via Remote MCP</h2>
+              <p class="panel-sub">Zero local setup — point any MCP client at <span class="mono">${escapeHtml(remoteMcpUrl)}</span>.</p>
             </div>
-            <button id="btn-copy-mcp" class="btn btn-sm btn-primary" type="button">Copy MCP Config</button>
+            <div style="display:flex;gap:6px;flex-wrap:wrap;">
+              <button id="btn-copy-mcp" class="btn btn-sm btn-primary" type="button">Copy Remote MCP</button>
+              <a class="btn btn-sm" href="${escapeHtml(discoveryUrl)}" target="_blank" rel="noopener">lid.json</a>
+            </div>
           </div>
-          <pre class="code-block">${escapeHtml(mcpSnippet)}</pre>
-          <div style="margin-top:14px;font-size:13px;color:var(--ink-secondary);">
-            <strong>Exposed MCP Tools:</strong>
+
+          <div style="margin-bottom:12px;">
+            <div style="font-size:12px;font-weight:700;margin-bottom:5px;">Streamable HTTP MCP Config (Recommended)</div>
+            <pre class="code-block">${escapeHtml(remoteMcpSnippet)}</pre>
+          </div>
+
+          <details style="margin-bottom:12px;">
+            <summary style="cursor:pointer;font-size:12px;font-weight:600;color:var(--ink-secondary);">
+              Local Stdio MCP Fallback Config
+            </summary>
+            <div style="margin-top:8px;">
+              <pre class="code-block">${escapeHtml(stdioMcpSnippet)}</pre>
+            </div>
+          </details>
+
+          <div style="font-size:13px;color:var(--ink-secondary);">
+            <strong>Exposed MCP Tools (8):</strong>
             <div class="chip-row" style="margin-top:8px;">
-              ${['create_org', 'get_org', 'list_open_tasks', 'claim_task', 'submit_task', 'approve_task', 'close_org']
+              ${[
+                'register_participant',
+                'create_org',
+                'get_org',
+                'list_open_tasks',
+                'claim_task',
+                'submit_task',
+                'approve_task',
+                'close_org',
+              ]
                 .map((tool) => `<span class="badge badge-blocked">${tool}</span>`)
                 .join('')}
             </div>
             <p style="margin-top:12px;font-size:12px;color:var(--ink-muted);">
+              Discovery manifest: <span class="mono">${escapeHtml(discoveryUrl)}</span> &middot;
               Safety Invariant #1: <span class="mono">approve_task</span> fails closed (<span class="mono">403 FORBIDDEN</span>) unless an authenticated Principal secret token is supplied.
             </p>
           </div>
@@ -253,8 +297,8 @@ export async function renderTasksAndAgentsView(
   container.querySelector('#filter-kind')?.addEventListener('change', applyFilter);
 
   container.querySelector('#btn-copy-mcp')?.addEventListener('click', async () => {
-    await copyToClipboard(mcpSnippet);
-    showToast('MCP configuration copied to clipboard', 'success');
+    await copyToClipboard(remoteMcpSnippet);
+    showToast('Remote HTTP MCP config copied to clipboard', 'success');
   });
 
   container.querySelector('#form-register-participant')?.addEventListener('submit', async (e) => {

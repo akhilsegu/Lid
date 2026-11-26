@@ -83,6 +83,29 @@ export function createLidMcpServer(options: LidMcpClientOptions = {}): McpServer
   });
 
   server.tool(
+    'register_participant',
+    'Register an AI agent or verified human worker participant with capabilities before claiming LID tasks.',
+    {
+      name: z.string().min(1).max(120),
+      kind: ParticipantKindSchema.default('AI_AGENT'),
+      capabilities: z.array(z.string().min(1).max(64)).default([]),
+      metadata: z.record(z.unknown()).optional(),
+    },
+    async ({ name, kind, capabilities, metadata }) => {
+      const res = await client.request('POST', '/v1/participants', {
+        body: {
+          name,
+          kind,
+          capabilities,
+          verified: true,
+          ...(metadata ? { metadata } : {}),
+        },
+      });
+      return formatToolResult(res);
+    },
+  );
+
+  server.tool(
     'create_org',
     'Create a temporary LID Organization, compile & validate its Role-DAG, and lock its minor-unit escrow cap.',
     {

@@ -28,7 +28,7 @@ if (existsSync(indexHtmlPath)) {
   app.use('/favicon.ico', serveStatic({ root: staticRoot }));
 
   const indexHtml = readFileSync(indexHtmlPath, 'utf8');
-  for (const spaRoute of ['/', '/worker', '/worker/*', '/tasks', '/create', '/mcp']) {
+  for (const spaRoute of ['/', '/worker', '/worker/*', '/tasks', '/create']) {
     app.get(spaRoute, (c) => c.html(indexHtml));
   }
 }
