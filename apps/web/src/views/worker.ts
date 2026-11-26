@@ -378,8 +378,12 @@ export async function renderWorkerView(
                   Quick-register as a verified ${escapeHtml(task.participantKind)} with required capabilities to claim this task in 1 tap:
                 </div>
                 <label class="field">
-                  Your Full Name &amp; License #
-                  <input id="quick-worker-name" type="text" placeholder="e.g. Marco Rossi (License #PL-90412)" />
+                  ${task.participantKind === 'AI_AGENT' ? 'AI Agent Name' : 'Your Full Name &amp; License #'}
+                  <input id="quick-worker-name" type="text" placeholder="${
+                    task.participantKind === 'AI_AGENT'
+                      ? 'e.g. PipeSense Diagnostic AI'
+                      : 'e.g. Marco Rossi (License #PL-90412)'
+                  }" />
                 </label>
                 <button id="btn-quick-register-claim" class="btn btn-primary" type="button">
                   Register &amp; Claim Job (TTL ${Math.round(task.claimTtlSeconds / 60)} min)

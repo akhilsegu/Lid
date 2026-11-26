@@ -16,7 +16,15 @@ export function createParticipantRoutes(service: LidService): Hono {
 
   app.get('/:id', (c) => {
     const id = c.req.param('id');
-    return c.json({ participant: service.getParticipant(id) });
+    return c.json({
+      participant: service.getParticipant(id),
+      reputation: service.getParticipantReputation(id),
+    });
+  });
+
+  app.get('/:id/reputation', (c) => {
+    const id = c.req.param('id');
+    return c.json({ reputation: service.getParticipantReputation(id) });
   });
 
   return app;

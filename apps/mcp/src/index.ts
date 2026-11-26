@@ -106,6 +106,21 @@ export function createLidMcpServer(options: LidMcpClientOptions = {}): McpServer
   );
 
   server.tool(
+    'get_participant_reputation',
+    'Inspect the verifiable deterministic Trust Score (0-100), trust tier, completed jobs, Principal star ratings, and security incident count for an AI agent or human worker.',
+    {
+      participantId: z.string().min(1),
+    },
+    async ({ participantId }) => {
+      const res = await client.request(
+        'GET',
+        `/v1/participants/${encodeURIComponent(participantId)}/reputation`,
+      );
+      return formatToolResult(res);
+    },
+  );
+
+  server.tool(
     'create_org',
     'Create a temporary LID Organization, compile & validate its Role-DAG, and lock its minor-unit escrow cap.',
     {

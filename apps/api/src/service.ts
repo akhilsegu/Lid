@@ -12,13 +12,17 @@ import {
   DisputeTaskRequestSchema,
   ResolveDisputeRequestSchema,
   CloseOrgRequestSchema,
+  RateTaskParticipantRequestSchema,
   compileRoleDag,
   computeHoldbackSplit,
   inspectUntrustedSubmission,
   buildUntrustedUpstreamArtifact,
+  computeParticipantReputation,
   type AcceptanceSpec,
   type OrgStatus,
   type ParticipantKind,
+  type ParticipantReputation,
+  type PrincipalRatingRecord,
   type ProofMetadata,
   type TaskSpec,
   type TaskStatus,
@@ -361,7 +365,113 @@ export class LidService {
     };
   }
 
-  public listParticipants(): ParticipantRecord[] {
+  public getParticipantReputation(participantId: string): ParticipantReputation {
+    this.getParticipant(participantId);
+
+    const completedRow = this.db.sqlite
+      .prepare(
+        `SELECT COUNT(DISTINCT s.task_id) AS cnt
+         FROM submissions s
+         INNER JOIN tasks t ON t.approved_submission_id = s.id
+         WHERE s.participant_id = ? AND t.status = 'COMPLETED'`,
+      )
+      .get(participantId) as { cnt: number };
+
+    const earnedRow = this.db.sqlite
+      .prepare(
+        `SELECT COALESCE(SUM(amount_minor), 0) AS total
+         FROM escrow_ledger
+         WHERE participant_id = ? AND entry_type = 'RELEASE'`,
+      )
+      .get(participantId) as { total: number };
+
+    const subStats = this.db.sqlite
+      .prepare(
+        `SELECT
+           COALESCE(SUM(CASE WHEN status IN ('VERIFIED', 'APPROVED') THEN 1 ELSE 0 END), 0) AS verified_cnt,
+           COALESCE(SUM(CASE WHEN status = 'REJECTED' THEN 1 ELSE 0 END), 0) AS rejected_cnt,
+           COALESCE(SUM(CASE WHEN quarantine_flags_json != '[]' THEN 1 ELSE 0 END), 0) AS injection_cnt
+         FROM submissions
+         WHERE participant_id = ?`,
+      )
+      .get(participantId) as {
+      verified_cnt: number;
+      rejected_cnt: number;
+      injection_cnt: number;
+    };
+
+    const expiredClaimsRow = this.db.sqlite
+      .prepare(
+        `SELECT COUNT(*) AS cnt FROM claims WHERE participant_id = ? AND status = 'EXPIRED'`,
+      )
+      .get(participantId) as { cnt: number };
+
+    // Upheld disputes: REFUND ledger entries whose parent is a DISPUTE_HOLD for this participant
+    const disputesUpheldRow = this.db.sqlite
+      .prepare(
+        `SELECT COUNT(*) AS cnt
+         FROM escrow_ledger r
+         INNER JOIN escrow_ledger d ON d.id = r.parent_entry_id
+         WHERE r.entry_type = 'REFUND'
+           AND d.entry_type = 'DISPUTE_HOLD'
+           AND d.participant_id = ?`,
+      )
+      .get(participantId) as { cnt: number };
+
+    const ratingEvents = this.db.sqlite
+      .prepare(
+        `SELECT id, org_id, task_id, actor_id, details_json, created_at
+         FROM audit_events
+         WHERE event_type = 'PRINCIPAL_RATING_SUBMITTED'
+         ORDER BY created_at DESC, rowid DESC`,
+      )
+      .all() as Array<{
+      id: string;
+      org_id: string | null;
+      task_id: string | null;
+      actor_id: string;
+      details_json: string;
+      created_at: string;
+    }>;
+
+    const ratings: PrincipalRatingRecord[] = [];
+    for (const ev of ratingEvents) {
+      const details = JSON.parse(ev.details_json) as {
+        participantId?: string;
+        rating?: number;
+        comment?: string;
+        roleSlug?: string | null;
+      };
+      if (details.participantId !== participantId || typeof details.rating !== 'number') {
+        continue;
+      }
+      ratings.push({
+        id: ev.id,
+        taskId: ev.task_id ?? '',
+        orgId: ev.org_id ?? '',
+        roleSlug: details.roleSlug ?? null,
+        principalId: ev.actor_id,
+        participantId,
+        rating: details.rating,
+        comment: details.comment ?? '',
+        createdAt: ev.created_at,
+      });
+    }
+
+    return computeParticipantReputation({
+      participantId,
+      completedTasks: Number(completedRow.cnt),
+      totalEarnedMinor: Number(earnedRow.total),
+      verifiedSubmissions: Number(subStats.verified_cnt),
+      rejectedSubmissions: Number(subStats.rejected_cnt),
+      expiredClaims: Number(expiredClaimsRow.cnt),
+      injectionIncidents: Number(subStats.injection_cnt),
+      disputesUpheld: Number(disputesUpheldRow.cnt),
+      ratings,
+    });
+  }
+
+  public listParticipants(): Array<ParticipantRecord & { reputation: ParticipantReputation }> {
     const rows = this.db.sqlite
       .prepare(
         `SELECT id, name, kind, capabilities_json, verified, metadata_json, created_at
@@ -377,15 +487,22 @@ export class LidService {
       created_at: string;
     }>;
 
-    return rows.map((row) => ({
-      id: row.id,
-      name: row.name,
-      kind: row.kind,
-      capabilities: JSON.parse(row.capabilities_json) as string[],
-      verified: row.verified === 1,
-      metadata: JSON.parse(row.metadata_json) as Record<string, unknown>,
-      createdAt: row.created_at,
-    }));
+    return rows
+      .map((row) => ({
+        id: row.id,
+        name: row.name,
+        kind: row.kind,
+        capabilities: JSON.parse(row.capabilities_json) as string[],
+        verified: row.verified === 1,
+        metadata: JSON.parse(row.metadata_json) as Record<string, unknown>,
+        createdAt: row.created_at,
+        reputation: this.getParticipantReputation(row.id),
+      }))
+      .sort(
+        (a, b) =>
+          b.reputation.trustScore - a.reputation.trustScore ||
+          b.reputation.completedTasks - a.reputation.completedTasks,
+      );
   }
 
   // ===========================================================================
@@ -720,11 +837,44 @@ export class LidService {
       };
 
       if (isPrincipalView) {
+        const subs = this.listTaskSubmissions(row.task_id).map((s) => ({
+          ...s,
+          participantReputation: this.getParticipantReputation(s.participantId),
+        }));
+        const approvedSub = row.approved_submission_id
+          ? subs.find((s) => s.id === row.approved_submission_id)
+          : undefined;
+        const ratingEvent = this.db.sqlite
+          .prepare(
+            `SELECT id, details_json, created_at FROM audit_events
+             WHERE task_id = ? AND event_type = 'PRINCIPAL_RATING_SUBMITTED'
+             LIMIT 1`,
+          )
+          .get(row.task_id) as
+          | { id: string; details_json: string; created_at: string }
+          | undefined;
+        const parsedRating = ratingEvent
+          ? (JSON.parse(ratingEvent.details_json) as {
+              rating: number;
+              comment?: string;
+              participantId: string;
+            })
+          : null;
+
         return {
           ...base,
           workerLinkToken: row.worker_link_token,
           principalOtpCode: row.otp_principal_plaintext,
-          submissions: this.listTaskSubmissions(row.task_id),
+          approvedParticipantId: approvedSub?.participantId ?? null,
+          principalRating: parsedRating
+            ? {
+                rating: parsedRating.rating,
+                comment: parsedRating.comment ?? '',
+                participantId: parsedRating.participantId,
+                createdAt: ratingEvent!.created_at,
+              }
+            : null,
+          submissions: subs,
         };
       }
       // Scoped non-principal summary: NO OTP plaintext, NO workerLinkToken, NO raw submissions
@@ -1060,7 +1210,8 @@ export class LidService {
         .prepare(
           `SELECT t.id, t.org_id, t.status, t.expires_at,
                   o.status AS org_status, o.expires_at AS org_expires_at,
-                  r.participant_kind, r.required_capabilities_json, r.claim_ttl_seconds
+                  r.participant_kind, r.required_capabilities_json, r.claim_ttl_seconds,
+                  r.acceptance_spec_json
            FROM tasks t
            INNER JOIN organizations o ON o.id = t.org_id
            INNER JOIN roles r ON r.id = t.role_id
@@ -1077,6 +1228,7 @@ export class LidService {
             participant_kind: ParticipantKind;
             required_capabilities_json: string;
             claim_ttl_seconds: number;
+            acceptance_spec_json: string;
           }
         | undefined;
 
@@ -1112,6 +1264,23 @@ export class LidService {
           403,
           { missingCapabilities: missingCaps },
         );
+      }
+
+      const acceptance = JSON.parse(taskRow.acceptance_spec_json) as AcceptanceSpec;
+      if (acceptance.minTrustScore !== undefined) {
+        const rep = this.getParticipantReputation(participant.id);
+        if (rep.trustScore < acceptance.minTrustScore) {
+          throw new LidError(
+            'FORBIDDEN',
+            `Participant "${participant.id}" Trust Score (${rep.trustScore}, tier ${rep.tier}) is below role minimum (${acceptance.minTrustScore})`,
+            403,
+            {
+              trustScore: rep.trustScore,
+              tier: rep.tier,
+              minTrustScore: acceptance.minTrustScore,
+            },
+          );
+        }
       }
 
       const rawClaimExpiryMs = now.getTime() + taskRow.claim_ttl_seconds * 1000;
@@ -1996,6 +2165,110 @@ export class LidService {
       return {
         resolutionEntry: entry,
         balances: getOrgEscrowBalances(this.db, activeDispute.org_id),
+      };
+    });
+  }
+
+  public rateTaskParticipant(
+    taskId: string,
+    principalAuthToken: string | undefined,
+    rawInput: unknown,
+  ) {
+    const parsed = RateTaskParticipantRequestSchema.safeParse(rawInput);
+    if (!parsed.success) {
+      throw new LidError('VALIDATION_ERROR', parsed.error.message, 400, {
+        issues: parsed.error.issues,
+      });
+    }
+    const input = parsed.data;
+    const nowIso = this.nowIso();
+
+    const precheck = this.db.sqlite
+      .prepare(
+        `SELECT t.id, t.org_id, t.role_slug, t.status, t.approved_submission_id, o.principal_id
+         FROM tasks t
+         INNER JOIN organizations o ON o.id = t.org_id
+         WHERE t.id = ?`,
+      )
+      .get(taskId) as
+      | {
+          id: string;
+          org_id: string;
+          role_slug: string;
+          status: TaskStatus;
+          approved_submission_id: string | null;
+          principal_id: string;
+        }
+      | undefined;
+
+    if (!precheck) {
+      throw new LidError('NOT_FOUND', `Task "${taskId}" not found`, 404);
+    }
+
+    // Only the authenticated Principal who funded the task can rate the participant (prevents fake/self ratings)
+    this.assertPrincipalAuth(precheck.principal_id, principalAuthToken, precheck.org_id, taskId);
+
+    return this.db.transaction(() => {
+      if (precheck.status !== 'COMPLETED' || !precheck.approved_submission_id) {
+        throw new LidError(
+          'CONFLICT',
+          `Task "${taskId}" must be COMPLETED before rating (current status: ${precheck.status})`,
+          409,
+        );
+      }
+
+      const existingRating = this.db.sqlite
+        .prepare(
+          `SELECT id FROM audit_events WHERE task_id = ? AND event_type = 'PRINCIPAL_RATING_SUBMITTED' LIMIT 1`,
+        )
+        .get(taskId) as { id: string } | undefined;
+
+      if (existingRating) {
+        throw new LidError(
+          'CONFLICT',
+          `Task "${taskId}" has already been rated by the Principal`,
+          409,
+        );
+      }
+
+      const subRow = this.db.sqlite
+        .prepare(`SELECT participant_id FROM submissions WHERE id = ?`)
+        .get(precheck.approved_submission_id) as { participant_id: string } | undefined;
+
+      if (!subRow) {
+        throw new LidError('NOT_FOUND', 'Approved submission participant not found', 404);
+      }
+
+      const event = appendAuditEvent(this.db, {
+        orgId: precheck.org_id,
+        taskId,
+        actorType: 'PRINCIPAL',
+        actorId: precheck.principal_id,
+        eventType: 'PRINCIPAL_RATING_SUBMITTED',
+        details: {
+          participantId: subRow.participant_id,
+          roleSlug: precheck.role_slug,
+          rating: input.rating,
+          comment: input.comment.trim(),
+        },
+        nowIso,
+      });
+
+      const reputation = this.getParticipantReputation(subRow.participant_id);
+
+      return {
+        rating: {
+          id: event.id,
+          taskId,
+          orgId: precheck.org_id,
+          roleSlug: precheck.role_slug,
+          principalId: precheck.principal_id,
+          participantId: subRow.participant_id,
+          rating: input.rating,
+          comment: input.comment.trim(),
+          createdAt: event.createdAt,
+        },
+        reputation,
       };
     });
   }

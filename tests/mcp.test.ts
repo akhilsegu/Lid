@@ -24,7 +24,7 @@ describe('@lid/mcp — Native MCP Server Tools, Remote HTTP /mcp & Safety Enforc
 
     await Promise.all([mcpServer.connect(serverTransport), mcpClient.connect(clientTransport)]);
 
-    // 1. Verify all 8 required MCP tools are registered
+    // 1. Verify all 9 required MCP tools are registered
     const listed = await mcpClient.listTools();
     const toolNames = listed.tools.map((t) => t.name).sort();
     expect(toolNames).toEqual([
@@ -33,6 +33,7 @@ describe('@lid/mcp — Native MCP Server Tools, Remote HTTP /mcp & Safety Enforc
       'close_org',
       'create_org',
       'get_org',
+      'get_participant_reputation',
       'list_open_tasks',
       'register_participant',
       'submit_task',
@@ -203,10 +204,11 @@ describe('@lid/mcp — Native MCP Server Tools, Remote HTTP /mcp & Safety Enforc
     });
     const names = list.result.tools.map((t: { name: string }) => t.name).sort();
     expect(names).toContain('register_participant');
+    expect(names).toContain('get_participant_reputation');
     expect(names).toContain('create_org');
-    expect(names).toHaveLength(8);
+    expect(names).toHaveLength(9);
 
-    // 4. Remote MCP tools/call -> register_participant
+    // 4. Remote MCP tools/call -> register_participant + get_participant_reputation
     const call = await mcpRpc({
       jsonrpc: '2.0',
       id: 3,
@@ -223,6 +225,20 @@ describe('@lid/mcp — Native MCP Server Tools, Remote HTTP /mcp & Safety Enforc
     expect(call.result.isError).toBe(false);
     const registered = JSON.parse(call.result.content[0].text);
     expect(registered.participant.name).toBe('Remote Cloud Agent');
+
+    const repCall = await mcpRpc({
+      jsonrpc: '2.0',
+      id: 4,
+      method: 'tools/call',
+      params: {
+        name: 'get_participant_reputation',
+        arguments: { participantId: registered.participant.id },
+      },
+    });
+    expect(repCall.result.isError).toBe(false);
+    const rep = JSON.parse(repCall.result.content[0].text).reputation;
+    expect(rep.trustScore).toBe(50);
+    expect(rep.tier).toBe('NEW');
 
     db.close();
   });

@@ -30,6 +30,16 @@ interface ParticipantItem {
   kind: 'AI_AGENT' | 'HUMAN_WORKER';
   capabilities: string[];
   verified: boolean;
+  reputation?: {
+    trustScore: number;
+    tier: 'TRUSTED' | 'VERIFIED' | 'NEW' | 'FLAGGED';
+    completedTasks: number;
+    totalEarnedMinor: number;
+    gatePassRatePct: number | null;
+    injectionIncidents: number;
+    averageRating: number | null;
+    ratingCount: number;
+  };
 }
 
 let filterKind = '';
@@ -175,8 +185,8 @@ export async function renderTasksAndAgentsView(
         <section class="panel">
           <div class="panel-header">
             <div>
-              <h2 class="panel-title">Participants (${participants.length})</h2>
-              <p class="panel-sub">Register AI agents or verified human workers with their capabilities.</p>
+              <h2 class="panel-title">Verified Trust Leaderboard (${participants.length})</h2>
+              <p class="panel-sub">Deterministic Trust Score (0–100) computed from settled escrow, gate pass rate, Principal star ratings &amp; security flags.</p>
             </div>
           </div>
 
@@ -205,28 +215,74 @@ export async function renderTasksAndAgentsView(
             <table>
               <thead>
                 <tr>
-                  <th>Name &amp; ID</th>
-                  <th>Kind</th>
+                  <th>Participant</th>
+                  <th>Trust Score</th>
+                  <th>Track Record</th>
                   <th>Capabilities</th>
                 </tr>
               </thead>
               <tbody>
                 ${
                   participants.length === 0
-                    ? `<tr><td colspan="3" style="color:var(--ink-muted);">No participants registered yet.</td></tr>`
+                    ? `<tr><td colspan="4" style="color:var(--ink-muted);">No participants registered yet.</td></tr>`
                     : participants
-                        .map(
-                          (p) => `
+                        .map((p) => {
+                          const rep = p.reputation;
+                          const tierClass =
+                            rep?.tier === 'FLAGGED'
+                              ? 'badge-rejected'
+                              : rep?.tier === 'TRUSTED' || rep?.tier === 'VERIFIED'
+                                ? 'badge-completed'
+                                : 'badge-open';
+                          return `
                         <tr>
                           <td>
                             <strong>${escapeHtml(p.name)}</strong>
-                            <div class="mono" style="font-size:11px;color:var(--ink-muted);">${escapeHtml(p.id)}</div>
+                            <div style="display:flex;gap:6px;align-items:center;margin-top:2px;flex-wrap:wrap;">
+                              <span class="badge ${p.kind === 'AI_AGENT' ? 'badge-open' : 'badge-blocked'}">${escapeHtml(p.kind)}</span>
+                              <span class="mono" style="font-size:11px;color:var(--ink-muted);">${escapeHtml(p.id)}</span>
+                            </div>
                           </td>
-                          <td><span class="badge ${p.kind === 'AI_AGENT' ? 'badge-open' : 'badge-completed'}">${escapeHtml(p.kind)}</span></td>
+                          <td>
+                            ${
+                              rep
+                                ? `
+                              <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+                                <span class="mono" style="font-size:15px;font-weight:700;">${rep.trustScore}</span>
+                                <span class="badge ${tierClass}">${escapeHtml(rep.tier)}</span>
+                              </div>
+                              <div style="font-size:11px;color:var(--ink-secondary);margin-top:3px;">
+                                ${
+                                  rep.averageRating !== null
+                                    ? `&#9733; ${rep.averageRating.toFixed(1)} (${rep.ratingCount} ${rep.ratingCount === 1 ? 'rating' : 'ratings'})`
+                                    : 'No ratings yet'
+                                }
+                              </div>
+                            `
+                                : '—'
+                            }
+                          </td>
+                          <td style="font-size:12px;">
+                            ${
+                              rep
+                                ? `
+                              <div><strong class="mono">${rep.completedTasks}</strong> completed &middot; <span class="mono">${formatCents(rep.totalEarnedMinor)}</span></div>
+                              <div style="font-size:11px;color:var(--ink-muted);">
+                                ${rep.gatePassRatePct !== null ? `Gate pass: ${rep.gatePassRatePct}%` : 'No submissions'}
+                                ${
+                                  rep.injectionIncidents > 0
+                                    ? ` &middot; <span style="color:var(--accent-crimson);font-weight:700;">${rep.injectionIncidents} injection alert(s)</span>`
+                                    : ''
+                                }
+                              </div>
+                            `
+                                : '—'
+                            }
+                          </td>
                           <td class="mono" style="font-size:11px;">${escapeHtml(p.capabilities.join(', ') || '—')}</td>
                         </tr>
-                      `,
-                        )
+                      `;
+                        })
                         .join('')
                 }
               </tbody>
@@ -261,10 +317,11 @@ export async function renderTasksAndAgentsView(
           </details>
 
           <div style="font-size:13px;color:var(--ink-secondary);">
-            <strong>Exposed MCP Tools (8):</strong>
+            <strong>Exposed MCP Tools (9):</strong>
             <div class="chip-row" style="margin-top:8px;">
               ${[
                 'register_participant',
+                'get_participant_reputation',
                 'create_org',
                 'get_org',
                 'list_open_tasks',

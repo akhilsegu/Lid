@@ -9,6 +9,15 @@ import {
 } from '../api.js';
 import type { PrincipalSession } from '../state.js';
 
+interface TrustSummary {
+  trustScore: number;
+  tier: 'TRUSTED' | 'VERIFIED' | 'NEW' | 'FLAGGED';
+  completedTasks: number;
+  injectionIncidents: number;
+  averageRating: number | null;
+  ratingCount: number;
+}
+
 interface OrgTask {
   id: string;
   roleSlug: string;
@@ -21,9 +30,17 @@ interface OrgTask {
   currency: string;
   workerLinkToken?: string | null;
   principalOtpCode?: string | null;
+  approvedParticipantId?: string | null;
+  principalRating?: {
+    rating: number;
+    comment: string;
+    participantId: string;
+    createdAt: string;
+  } | null;
   expiresAt: string;
   acceptance: {
     requirePrincipalApproval: boolean;
+    minTrustScore?: number;
     holdback?: { bps: number; durationSeconds: number };
     geoOtp?: { targetLat: number; targetLng: number; maxDistanceMeters: number };
   };
@@ -35,6 +52,7 @@ interface OrgTask {
     proofMetadata: Record<string, unknown>;
     contentHash: string;
     quarantineFlags: string[];
+    participantReputation?: TrustSummary;
     gateResult: {
       decision: string;
       checks: Array<{ gate: string; passed: boolean; reason: string }>;
@@ -350,11 +368,33 @@ export async function renderPrincipalView(
                         <div>
                           <div class="mono" style="font-size:12px;color:var(--ink-muted);">${escapeHtml(task.roleSlug)} &middot; ${escapeHtml(task.id)}</div>
                           <h3 style="margin:3px 0 4px;font-size:16px;">${escapeHtml(task.title)}</h3>
-                          <div style="font-size:13px;color:var(--ink-secondary);">
-                            Release now: <strong class="mono">${formatCents(immediateMinor, org.currency)}</strong>
+                          <div style="font-size:13px;color:var(--ink-secondary);display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+                            <span>Release now: <strong class="mono">${formatCents(immediateMinor, org.currency)}</strong></span>
                             ${
                               holdbackMinor > 0
-                                ? `&middot; Holdback (${holdbackBps / 100}%): <strong class="mono">${formatCents(holdbackMinor, org.currency)}</strong>`
+                                ? `<span>&middot; Holdback (${holdbackBps / 100}%): <strong class="mono">${formatCents(holdbackMinor, org.currency)}</strong></span>`
+                                : ''
+                            }
+                            ${
+                              sub.participantReputation
+                                ? `<span class="badge ${
+                                    sub.participantReputation.tier === 'FLAGGED'
+                                      ? 'badge-rejected'
+                                      : sub.participantReputation.tier === 'TRUSTED' ||
+                                          sub.participantReputation.tier === 'VERIFIED'
+                                        ? 'badge-completed'
+                                        : 'badge-open'
+                                  }">
+                                    ${escapeHtml(sub.participantReputation.tier)} ${sub.participantReputation.trustScore}/100${
+                                      sub.participantReputation.averageRating !== null
+                                        ? ` &middot; &#9733; ${sub.participantReputation.averageRating.toFixed(1)}`
+                                        : ''
+                                    }${
+                                      sub.participantReputation.injectionIncidents > 0
+                                        ? ` &middot; ${sub.participantReputation.injectionIncidents} ALERT`
+                                        : ''
+                                    }
+                                  </span>`
                                 : ''
                             }
                           </div>
@@ -433,6 +473,11 @@ export async function renderPrincipalView(
                         ? `<span>Holdback: <strong class="mono">${task.acceptance.holdback.bps / 100}%</strong></span>`
                         : ''
                     }
+                    ${
+                      task.acceptance.minTrustScore !== undefined
+                        ? `<span>Min Trust: <strong class="mono">${task.acceptance.minTrustScore}/100</strong></span>`
+                        : ''
+                    }
                     <span>Deps: <span class="mono">${escapeHtml(task.dependsOn.length ? task.dependsOn.join(', ') : 'root')}</span></span>
                   </div>
 
@@ -455,13 +500,47 @@ export async function renderPrincipalView(
                       ? `
                     <div style="display:flex;gap:6px;flex-wrap:wrap;">
                       <button class="btn btn-sm btn-primary" data-worker-token="${escapeHtml(task.workerLinkToken)}" type="button">
-                        Open 1-Tap Worker Link
+                        ${task.participantKind === 'AI_AGENT' ? 'Open Agent Task View' : 'Open 1-Tap Worker Link'}
                       </button>
-                      <button class="btn btn-sm" data-copy-text="${escapeHtml(shareUrl)}" data-copy-label="Shareable worker link copied" type="button">
+                      <button class="btn btn-sm" data-copy-text="${escapeHtml(shareUrl)}" data-copy-label="Shareable link copied" type="button">
                         Copy Share Link
                       </button>
                     </div>
                   `
+                      : ''
+                  }
+
+                  ${
+                    task.status === 'COMPLETED' && task.approvedParticipantId
+                      ? task.principalRating
+                        ? `
+                      <div style="border-top:1px solid var(--border-hairline);padding-top:9px;font-size:12px;display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
+                        <span class="badge badge-completed">
+                          ${'&#9733;'.repeat(task.principalRating.rating)}${'&#9734;'.repeat(5 - task.principalRating.rating)} Verified Rating
+                        </span>
+                        ${
+                          task.principalRating.comment
+                            ? `<span style="color:var(--ink-secondary);">&ldquo;${escapeHtml(task.principalRating.comment)}&rdquo;</span>`
+                            : ''
+                        }
+                      </div>
+                    `
+                        : `
+                      <div style="border-top:1px solid var(--border-hairline);padding-top:9px;display:flex;flex-direction:column;gap:6px;">
+                        <div style="font-size:11px;font-weight:700;color:var(--ink-secondary);text-transform:uppercase;">Rate Completed ${escapeHtml(task.participantKind === 'AI_AGENT' ? 'AI Agent' : 'Worker')}</div>
+                        <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;">
+                          <select data-rate-score="${escapeHtml(task.id)}" aria-label="Star rating" style="width:auto;padding:5px 8px;font-size:12px;">
+                            <option value="5">&#9733;&#9733;&#9733;&#9733;&#9733; (5 - Excellent)</option>
+                            <option value="4">&#9733;&#9733;&#9733;&#9733; (4 - Good)</option>
+                            <option value="3">&#9733;&#9733;&#9733; (3 - Acceptable)</option>
+                            <option value="2">&#9733;&#9733; (2 - Poor)</option>
+                            <option value="1">&#9733; (1 - Unacceptable)</option>
+                          </select>
+                          <input data-rate-comment="${escapeHtml(task.id)}" type="text" placeholder="Optional review note..." style="flex:1;min-width:120px;padding:5px 8px;font-size:12px;" />
+                          <button class="btn btn-sm btn-primary" data-rate-task="${escapeHtml(task.id)}" type="button">Submit Rating</button>
+                        </div>
+                      </div>
+                    `
                       : ''
                   }
 
@@ -760,6 +839,35 @@ export async function renderPrincipalView(
             },
           });
           showToast(`Dispute resolved (${resolution})`, 'success');
+          await callbacks.onRefresh();
+        } catch (err) {
+          btn.disabled = false;
+          setFeedback('error', (err as Error).message);
+        }
+      });
+    });
+
+    container.querySelectorAll<HTMLButtonElement>('[data-rate-task]').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const taskId = btn.dataset.rateTask!;
+        const scoreEl = container.querySelector<HTMLSelectElement>(`[data-rate-score="${taskId}"]`);
+        const commentEl = container.querySelector<HTMLInputElement>(`[data-rate-comment="${taskId}"]`);
+        const rating = Number(scoreEl?.value ?? 5);
+        const comment = commentEl?.value.trim() ?? '';
+        btn.disabled = true;
+        try {
+          const res = await apiRequest<{ reputation: { trustScore: number; tier: string } }>(
+            'POST',
+            `/v1/tasks/${encodeURIComponent(taskId)}/rate`,
+            {
+              principalToken: session.principalAuthToken,
+              body: { rating, comment },
+            },
+          );
+          showToast(
+            `Rated ${rating}★ — Participant Trust Score is now ${res.reputation.trustScore}/100 (${res.reputation.tier})`,
+            'success',
+          );
           await callbacks.onRefresh();
         } catch (err) {
           btn.disabled = false;

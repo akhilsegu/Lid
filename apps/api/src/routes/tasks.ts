@@ -86,5 +86,13 @@ export function createTaskRoutes(service: LidService): Hono {
     return c.json(result);
   });
 
+  app.post('/:id/rate', async (c) => {
+    const id = c.req.param('id');
+    const principalAuthToken = c.req.header('x-principal-token');
+    const body = await c.req.json();
+    const result = service.rateTaskParticipant(id, principalAuthToken, body);
+    return c.json(result, 201);
+  });
+
   return app;
 }

@@ -17,6 +17,7 @@ interface RoleDraft {
   maxDistanceMeters: number;
   holdbackPercent: number;
   holdbackHours: number;
+  minTrustScore?: number;
   exportFieldsCsv: string;
   taskPayloadJson: string;
   jsonSchemaText: string;
@@ -500,10 +501,15 @@ export function renderCreateOrgView(
                           <input data-rf="holdbackHours" data-idx="${idx}" type="number" min="1" value="${role.holdbackHours}" />
                         </label>
                         <label class="field">
-                          Exported Fields to Downstream (CSV)
-                          <input data-rf="exportFieldsCsv" data-idx="${idx}" type="text" value="${escapeHtml(role.exportFieldsCsv)}" />
+                          Min Trust Score (0 = any, max 100)
+                          <input data-rf="minTrustScore" data-idx="${idx}" type="number" min="0" max="100" value="${role.minTrustScore ?? 0}" />
                         </label>
                       </div>
+
+                      <label class="field">
+                        Exported Fields to Downstream (CSV)
+                        <input data-rf="exportFieldsCsv" data-idx="${idx}" type="text" value="${escapeHtml(role.exportFieldsCsv)}" />
+                      </label>
 
                       <div class="form-row-2">
                         <label class="field">
@@ -701,6 +707,7 @@ export function renderCreateOrgView(
                   }
                 : {}),
               requirePrincipalApproval: r.requirePrincipalApproval,
+              ...(r.minTrustScore && r.minTrustScore > 0 ? { minTrustScore: r.minTrustScore } : {}),
               exportFields: r.exportFieldsCsv
                 .split(',')
                 .map((s) => s.trim())

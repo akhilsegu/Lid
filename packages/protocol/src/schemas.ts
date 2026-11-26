@@ -115,6 +115,10 @@ export const AcceptanceSpecSchema = z
      * Prevents context leakage across roles (Safety Invariant #3).
      */
     exportFields: z.array(z.string().min(1).max(64)).default([]),
+    /**
+     * Optional minimum deterministic Trust Score (0..100) required to claim this task.
+     */
+    minTrustScore: z.number().int().min(0).max(100).optional(),
   })
   .refine(
     (spec) => Boolean(spec.jsonSchema || spec.geoOtp || spec.requirePrincipalApproval),
@@ -333,3 +337,9 @@ export const CloseOrgRequestSchema = z.object({
   idempotencyKey: z.string().min(1).max(255).optional(),
 });
 export type CloseOrgRequest = z.infer<typeof CloseOrgRequestSchema>;
+
+export const RateTaskParticipantRequestSchema = z.object({
+  rating: z.number().int().min(1).max(5),
+  comment: z.string().max(400).default(''),
+});
+export type RateTaskParticipantRequest = z.infer<typeof RateTaskParticipantRequestSchema>;

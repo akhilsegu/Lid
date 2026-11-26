@@ -60,6 +60,7 @@ export function registerRemoteMcpAndDiscovery(app: Hono): void {
         stateless: true,
         tools: [
           'register_participant',
+          'get_participant_reputation',
           'create_org',
           'get_org',
           'list_open_tasks',
