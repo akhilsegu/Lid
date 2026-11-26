@@ -5,6 +5,8 @@ import {
   escapeHtml,
   formatCents,
   formatTimeRemaining,
+  friendlyStatus,
+  renderKeyValuesHtml,
   showToast,
 } from '../api.js';
 import type { PrincipalSession } from '../state.js';
@@ -81,7 +83,6 @@ interface OrgDetailResponse {
     status: string;
     expiresAt: string;
     dagOrder: string[];
-    principalPrivateNotes?: string | null;
     tasks: OrgTask[];
     balances: {
       lockedMinor: number;
@@ -100,7 +101,6 @@ interface OrgDetailResponse {
       currency: string;
       actorType: string;
       actorId: string;
-      idempotencyKey: string;
       reason: string;
       parentEntryId?: string | null;
       createdAt: string;
@@ -127,9 +127,6 @@ interface PrincipalDetailResponse {
   budgetSummary: {
     budgetCapMinor: number;
     committedMinor: number;
-    activeLockedMinor: number;
-    totalReleasedMinor: number;
-    totalRefundedMinor: number;
     remainingCapMinor: number;
   };
   organizations: OrgSummary[];
@@ -157,6 +154,8 @@ function statusBadgeClass(status: string): string {
   }
 }
 
+let authTab: 'create' | 'signin' = 'create';
+
 export async function renderPrincipalView(
   container: HTMLElement,
   session: PrincipalSession | null,
@@ -169,7 +168,7 @@ export async function renderPrincipalView(
   },
 ) {
   if (!session) {
-    renderPrincipalOnboarding(container, callbacks);
+    renderSimpleStartScreen(container, callbacks);
     return;
   }
 
@@ -199,12 +198,14 @@ export async function renderPrincipalView(
 
     const org = orgRes?.organization ?? null;
     const pendingTasks = org ? org.tasks.filter((t) => t.status === 'AWAITING_PRINCIPAL_APPROVAL') : [];
+    const nextOpenTask = org ? org.tasks.find((t) => t.status === 'OPEN') : undefined;
+    const securityAlertCount = org
+      ? org.auditEvents.filter((e) => e.severity === 'SECURITY_ALERT').length
+      : 0;
 
-    // Identify tasks with active unresolved DISPUTE_HOLD entries
     const disputedTaskIds = new Set<string>();
     if (org) {
-      const disputeEntries = org.ledger.filter((e) => e.entryType === 'DISPUTE_HOLD');
-      for (const d of disputeEntries) {
+      for (const d of org.ledger.filter((e) => e.entryType === 'DISPUTE_HOLD')) {
         const settled = org.ledger
           .filter((c) => c.parentEntryId === d.id)
           .reduce((sum, c) => sum + c.amountMinor, 0);
@@ -218,17 +219,16 @@ export async function renderPrincipalView(
       <main class="shell">
         <div class="account-bar">
           <div class="account-meta">
-            <span><strong>${escapeHtml(principal.name)}</strong></span>
-            <span class="mono" style="color:var(--ink-muted);font-size:12px;">${escapeHtml(principal.id)}</span>
-            <span class="badge badge-completed">Cap: ${formatCents(budgetSummary.budgetCapMinor, principal.currency)}</span>
-            <span style="color:var(--ink-secondary);font-size:12px;">
-              Remaining: <strong class="mono">${formatCents(budgetSummary.remainingCapMinor, principal.currency)}</strong>
+            <strong>${escapeHtml(principal.name)}</strong>
+            <span class="badge badge-completed">Budget Limit: ${formatCents(budgetSummary.budgetCapMinor, principal.currency)}</span>
+            <span style="color:var(--ink-secondary);font-size:12.5px;">
+              Available: <strong class="mono">${formatCents(budgetSummary.remainingCapMinor, principal.currency)}</strong>
             </span>
           </div>
           <div class="account-controls">
-            <button id="btn-edit-cap" class="btn btn-sm" type="button">Edit Cap</button>
-            <button id="btn-copy-creds" class="btn btn-sm" type="button">Copy Token</button>
-            <button id="btn-new-org" class="btn btn-sm btn-primary" type="button">+ New Organization</button>
+            <button id="btn-edit-cap" class="btn btn-sm" type="button">Edit Budget</button>
+            <button id="btn-copy-creds" class="btn btn-sm" type="button">Copy Secret Key</button>
+            <button id="btn-new-org" class="btn btn-sm btn-primary" type="button">+ New Job</button>
             <button id="btn-sign-out" class="btn btn-sm btn-ghost" type="button">Sign Out</button>
           </div>
         </div>
@@ -238,13 +238,12 @@ export async function renderPrincipalView(
             ? `
           <div class="alert alert-warn" style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;">
             <div>
-              <strong>Save your Principal Secret Token now.</strong>
-              It authorizes 1-Tap approvals and escrow releases and is stored hashed on the server.
-              <div class="mono" style="margin-top:4px;font-size:12px;">ID: ${escapeHtml(session.principalId)} &middot; Token: ${escapeHtml(session.principalAuthToken)}</div>
+              <strong>Save your secret login key.</strong> You need it to sign back in and approve payouts.
+              <div class="mono" style="margin-top:4px;font-size:12px;">ID: ${escapeHtml(session.principalId)} &middot; Key: ${escapeHtml(session.principalAuthToken)}</div>
             </div>
             <div style="display:flex;gap:8px;">
-              <button id="btn-banner-copy-token" class="btn btn-sm btn-primary" type="button">Copy Credentials</button>
-              <button id="btn-dismiss-token-banner" class="btn btn-sm" type="button">Dismiss</button>
+              <button id="btn-banner-copy-token" class="btn btn-sm btn-primary" type="button">Copy Key</button>
+              <button id="btn-dismiss-token-banner" class="btn btn-sm" type="button">Got It</button>
             </div>
           </div>
         `
@@ -252,15 +251,12 @@ export async function renderPrincipalView(
         }
 
         <div id="edit-cap-box" style="display:none;" class="panel">
-          <div class="panel-header" style="margin-bottom:10px;">
-            <h2 class="panel-title">Update Principal Budget Cap</h2>
-          </div>
           <form id="form-edit-cap" style="display:flex;gap:10px;align-items:flex-end;flex-wrap:wrap;">
             <label class="field" style="max-width:220px;">
-              New Budget Cap (${escapeHtml(principal.currency)})
-              <input id="input-new-cap" type="number" min="1" step="0.01" value="${(budgetSummary.budgetCapMinor / 100).toFixed(2)}" required />
+              Max Account Budget (${escapeHtml(principal.currency)})
+              <input id="input-new-cap" type="number" min="1" step="1" value="${Math.round(budgetSummary.budgetCapMinor / 100)}" required />
             </label>
-            <button class="btn btn-primary" type="submit">Save Cap</button>
+            <button class="btn btn-primary" type="submit">Save Budget</button>
             <button id="btn-cancel-cap" class="btn" type="button">Cancel</button>
           </form>
         </div>
@@ -270,15 +266,12 @@ export async function renderPrincipalView(
         ${
           organizations.length === 0
             ? `
-          <section class="panel" style="text-align:center;padding:44px 20px;">
-            <h2 style="margin:0 0 8px;">No Organizations Yet</h2>
-            <p style="margin:0 auto 20px;max-width:500px;color:var(--ink-secondary);font-size:14px;">
-              Create your first Role-DAG Organization from a template or custom roles, lock your
-              escrow cap, and dispatch AI agents or verified human workers.
-            </p>
+          <section class="hero-card">
+            <h1 style="font-size:24px;">Create Your First Job</h1>
+            <p>Pick a ready-made template (like a Burst Pipe Repair or Electrical Fix), lock a max budget, and pay only when work is verified.</p>
             <div style="display:flex;justify-content:center;gap:10px;flex-wrap:wrap;">
-              <button id="btn-first-org" class="btn btn-primary" type="button">+ Create Organization</button>
-              <button id="btn-seed-empty-acct" class="btn" type="button">Launch Burst Pipe Demo ($650)</button>
+              <button id="btn-first-org" class="btn btn-lg btn-primary" type="button">+ Create a Job</button>
+              <button id="btn-seed-empty-acct" class="btn btn-lg" type="button">Try Live Demo (\$650)</button>
             </div>
           </section>
         `
@@ -286,73 +279,110 @@ export async function renderPrincipalView(
               ? `
           <div class="page-header">
             <div>
-              <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:6px;">
-                <select id="select-org" aria-label="Select Organization" style="width:auto;min-width:260px;font-weight:600;">
-                  ${organizations
-                    .map(
-                      (o) => `
-                    <option value="${escapeHtml(o.id)}" ${o.id === org.id ? 'selected' : ''}>
-                      ${escapeHtml(o.title)} (${escapeHtml(o.status)} &middot; ${formatCents(o.budgetCapMinor, o.currency)})
-                    </option>
-                  `,
-                    )
-                    .join('')}
-                </select>
-                <span class="badge ${statusBadgeClass(org.status)}">${escapeHtml(org.status)}</span>
-                <span class="mono" style="font-size:12px;color:var(--ink-muted);">
-                  TTL: ${escapeHtml(formatTimeRemaining(org.expiresAt))}
-                </span>
+              ${
+                organizations.length > 1
+                  ? `
+                <div style="margin-bottom:8px;">
+                  <select id="select-org" aria-label="Switch Job" style="width:auto;min-width:250px;font-weight:600;">
+                    ${organizations
+                      .map(
+                        (o) => `
+                      <option value="${escapeHtml(o.id)}" ${o.id === org.id ? 'selected' : ''}>
+                        ${escapeHtml(o.title)} (${escapeHtml(friendlyStatus(o.status))} &middot; ${formatCents(o.budgetCapMinor, o.currency)})
+                      </option>
+                    `,
+                      )
+                      .join('')}
+                  </select>
+                </div>
+              `
+                  : ''
+              }
+              <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
+                <h1>${escapeHtml(org.title)}</h1>
+                <span class="badge ${statusBadgeClass(org.status)}">${escapeHtml(friendlyStatus(org.status))}</span>
               </div>
-              <h1>${escapeHtml(org.title)}</h1>
-              <p>${escapeHtml(org.description || `Organization ${org.id}`)}</p>
+              <p>${escapeHtml(org.description || 'Budget-capped multi-step job')} &middot; Time left: <span class="mono">${escapeHtml(formatTimeRemaining(org.expiresAt))}</span></p>
             </div>
             <div style="display:flex;gap:8px;flex-wrap:wrap;">
-              <button id="btn-refresh-console" class="btn" type="button">Refresh</button>
-              <button id="btn-run-sweep" class="btn" type="button">Run TTL / Holdback Sweep</button>
+              <button id="btn-refresh-console" class="btn btn-sm" type="button">Refresh</button>
               ${
                 org.status === 'ACTIVE'
-                  ? `<button id="btn-close-org" class="btn btn-danger" type="button">Close &amp; Refund</button>`
+                  ? `<button id="btn-close-org" class="btn btn-sm btn-danger" type="button">Close &amp; Refund Unused</button>`
                   : ''
               }
             </div>
           </div>
 
-          <section class="metrics-grid" aria-label="Organization Escrow Metrics">
+          <section class="metrics-grid" aria-label="Job Money Summary">
             <div class="metric-card">
-              <div class="metric-label">Escrow Locked</div>
+              <div class="metric-label">Budget Locked in Escrow</div>
               <div class="metric-value">${formatCents(org.balances.lockedMinor, org.currency)}</div>
-              <div class="metric-note">Ledger: <span class="mono">${org.balances.balanced ? 'EXACT' : 'ERR'}</span></div>
+              <div class="metric-note">Hard max limit — AI can never spend more</div>
             </div>
             <div class="metric-card">
-              <div class="metric-label">Released</div>
+              <div class="metric-label">Paid Out</div>
               <div class="metric-value" style="color:var(--accent-emerald)">${formatCents(org.balances.releasedMinor, org.currency)}</div>
-              <div class="metric-note">Verified &amp; paid</div>
+              <div class="metric-note">
+                ${
+                  org.balances.holdbackHeldMinor > 0
+                    ? `Warranty hold: ${formatCents(org.balances.holdbackHeldMinor, org.currency)}`
+                    : org.balances.disputedMinor > 0
+                      ? `In dispute: ${formatCents(org.balances.disputedMinor, org.currency)}`
+                      : 'Only released after proof'
+                }
+              </div>
             </div>
             <div class="metric-card">
-              <div class="metric-label">Holdback Held</div>
-              <div class="metric-value" style="color:var(--accent-amber)">${formatCents(org.balances.holdbackHeldMinor, org.currency)}</div>
-              <div class="metric-note">Warranty reserve</div>
-            </div>
-            <div class="metric-card">
-              <div class="metric-label">Disputed</div>
-              <div class="metric-value" style="color:${org.balances.disputedMinor > 0 ? 'var(--accent-crimson)' : 'var(--ink-primary)'}">${formatCents(org.balances.disputedMinor, org.currency)}</div>
-              <div class="metric-note">Frozen pending review</div>
-            </div>
-            <div class="metric-card">
-              <div class="metric-label">Available / Refunded</div>
-              <div class="metric-value">${formatCents(org.balances.availableEscrowMinor, org.currency)}</div>
-              <div class="metric-note">Refunded: <span class="mono">${formatCents(org.balances.refundedMinor, org.currency)}</span></div>
+              <div class="metric-label">${org.status === 'ACTIVE' ? 'Remaining (Auto-Refunds)' : 'Refunded to You'}</div>
+              <div class="metric-value">${formatCents(org.status === 'ACTIVE' ? org.balances.availableEscrowMinor : org.balances.refundedMinor, org.currency)}</div>
+              <div class="metric-note">${org.balances.refundedMinor > 0 ? `Refunded so far: ${formatCents(org.balances.refundedMinor, org.currency)}` : 'Unused balance returns automatically'}</div>
             </div>
           </section>
 
           ${
+            pendingTasks.length === 0 && nextOpenTask && org.status === 'ACTIVE'
+              ? `
+            <div class="next-step-banner">
+              <div>
+                <h2>Next Step: ${escapeHtml(nextOpenTask.title)}</h2>
+                <p>
+                  ${
+                    nextOpenTask.principalOtpCode
+                      ? `Open the worker link to test or share it with your technician. Read them code <strong class="mono">${escapeHtml(nextOpenTask.principalOtpCode)}</strong> when they arrive.`
+                      : nextOpenTask.participantKind === 'AI_AGENT'
+                        ? `Ready for an AI agent via MCP/API — or open the step link to test it yourself.`
+                        : `Ready for your worker — open or copy the job link below.`
+                  }
+                </p>
+              </div>
+              ${
+                nextOpenTask.workerLinkToken
+                  ? `
+                <div style="display:flex;gap:8px;flex-wrap:wrap;">
+                  <button class="btn btn-approve" data-worker-token="${escapeHtml(nextOpenTask.workerLinkToken)}" type="button">
+                    ${nextOpenTask.participantKind === 'AI_AGENT' ? 'Open Step View' : 'Open Worker View'}
+                  </button>
+                  <button class="btn" data-copy-text="${escapeHtml(`${window.location.origin}/worker/${encodeURIComponent(nextOpenTask.workerLinkToken)}`)}" data-copy-label="Shareable job link copied!" type="button">
+                    Copy Link
+                  </button>
+                </div>
+              `
+                  : ''
+              }
+            </div>
+          `
+              : ''
+          }
+
+          ${
             pendingTasks.length > 0
               ? `
-            <section class="panel" aria-label="Pending 1-Tap Principal Approvals">
+            <section class="panel" style="border-color:#99d5cc;background:#fcfffe;">
               <div class="panel-header">
                 <div>
-                  <h2 class="panel-title">Pending 1-Tap Principal Approvals (${pendingTasks.length})</h2>
-                  <p class="panel-sub">Deterministic verification gates passed. Funds stay locked until you explicitly tap Approve.</p>
+                  <h2 class="panel-title">Waiting for Your 1-Tap Approval (${pendingTasks.length})</h2>
+                  <p class="panel-sub">All automatic checks passed. Review the submitted work below before releasing payment.</p>
                 </div>
               </div>
               ${pendingTasks
@@ -362,38 +392,19 @@ export async function renderPrincipalView(
                   const holdbackBps = task.acceptance.holdback?.bps ?? 0;
                   const holdbackMinor = Math.floor((task.payoutMinor * holdbackBps) / 10_000);
                   const immediateMinor = task.payoutMinor - holdbackMinor;
+                  const rep = sub.participantReputation;
                   return `
-                    <div style="border:1px solid var(--border-hairline);border-radius:var(--radius-md);padding:16px;margin-bottom:12px;background:var(--bg-subtle);">
-                      <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:12px;flex-wrap:wrap;">
+                    <div style="border:1px solid var(--border-hairline);border-radius:var(--radius-md);padding:16px;margin-bottom:12px;background:var(--bg-surface);">
+                      <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:12px;flex-wrap:wrap;margin-bottom:12px;">
                         <div>
-                          <div class="mono" style="font-size:12px;color:var(--ink-muted);">${escapeHtml(task.roleSlug)} &middot; ${escapeHtml(task.id)}</div>
-                          <h3 style="margin:3px 0 4px;font-size:16px;">${escapeHtml(task.title)}</h3>
+                          <h3 style="margin:0 0 4px;font-size:16px;">${escapeHtml(task.title)}</h3>
                           <div style="font-size:13px;color:var(--ink-secondary);display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
-                            <span>Release now: <strong class="mono">${formatCents(immediateMinor, org.currency)}</strong></span>
+                            <span>Pay now: <strong class="mono">${formatCents(immediateMinor, org.currency)}</strong></span>
+                            ${holdbackMinor > 0 ? `<span>&middot; ${holdbackBps / 100}% warranty hold: <strong class="mono">${formatCents(holdbackMinor, org.currency)}</strong></span>` : ''}
                             ${
-                              holdbackMinor > 0
-                                ? `<span>&middot; Holdback (${holdbackBps / 100}%): <strong class="mono">${formatCents(holdbackMinor, org.currency)}</strong></span>`
-                                : ''
-                            }
-                            ${
-                              sub.participantReputation
-                                ? `<span class="badge ${
-                                    sub.participantReputation.tier === 'FLAGGED'
-                                      ? 'badge-rejected'
-                                      : sub.participantReputation.tier === 'TRUSTED' ||
-                                          sub.participantReputation.tier === 'VERIFIED'
-                                        ? 'badge-completed'
-                                        : 'badge-open'
-                                  }">
-                                    ${escapeHtml(sub.participantReputation.tier)} ${sub.participantReputation.trustScore}/100${
-                                      sub.participantReputation.averageRating !== null
-                                        ? ` &middot; &#9733; ${sub.participantReputation.averageRating.toFixed(1)}`
-                                        : ''
-                                    }${
-                                      sub.participantReputation.injectionIncidents > 0
-                                        ? ` &middot; ${sub.participantReputation.injectionIncidents} ALERT`
-                                        : ''
-                                    }
+                              rep
+                                ? `<span class="badge ${rep.tier === 'FLAGGED' ? 'badge-rejected' : rep.tier === 'TRUSTED' || rep.tier === 'VERIFIED' ? 'badge-completed' : 'badge-open'}">
+                                    Trust ${rep.trustScore}/100 (${escapeHtml(rep.tier)})${rep.averageRating !== null ? ` &middot; &#9733; ${rep.averageRating.toFixed(1)}` : ''}
                                   </span>`
                                 : ''
                             }
@@ -401,35 +412,38 @@ export async function renderPrincipalView(
                         </div>
                         <div style="display:flex;gap:8px;flex-wrap:wrap;">
                           <button class="btn btn-approve" data-approve-task="${escapeHtml(task.id)}" data-sub-id="${escapeHtml(sub.id)}" type="button">
-                            1-Tap Approve &amp; Release
+                            Approve &amp; Pay ${formatCents(immediateMinor, org.currency)}
                           </button>
                           <button class="btn btn-danger" data-reject-task="${escapeHtml(task.id)}" data-sub-id="${escapeHtml(sub.id)}" type="button">
-                            Reject &amp; Reopen
+                            Reject
                           </button>
                         </div>
                       </div>
 
-                      <div class="gate-list">
-                        ${sub.gateResult.checks
-                          .map(
-                            (g) => `
-                          <div class="gate-item">
-                            <span><strong class="mono">${escapeHtml(g.gate)}</strong> &mdash; ${escapeHtml(g.reason)}</span>
-                            <span class="badge ${g.passed ? 'badge-completed' : g.gate === 'PRINCIPAL_APPROVAL' ? 'badge-awaiting' : 'badge-rejected'}">
-                              ${g.passed ? 'PASS' : g.gate === 'PRINCIPAL_APPROVAL' ? 'PENDING TAP' : 'FAIL'}
-                            </span>
-                          </div>
-                        `,
-                          )
-                          .join('')}
+                      <div style="margin-bottom:10px;">
+                        <div style="font-size:11.5px;font-weight:700;color:var(--accent-amber);text-transform:uppercase;margin-bottom:6px;">
+                          Submitted Work (Isolated Untrusted Data)
+                        </div>
+                        ${renderKeyValuesHtml(sub.untrustedPayload)}
                       </div>
 
-                      <div class="quarantine-box">
-                        <div class="quarantine-banner">
-                          Quarantined Untrusted Worker Output &middot; SHA-256 ${escapeHtml(sub.contentHash.slice(0, 16))}...
+                      <details class="sub-drawer">
+                        <summary>Verification checks (${sub.gateResult.checks.filter((c) => c.passed).length} passed)</summary>
+                        <div class="gate-list">
+                          ${sub.gateResult.checks
+                            .map(
+                              (g) => `
+                            <div class="gate-item">
+                              <span><strong class="mono">${escapeHtml(g.gate)}</strong> &mdash; ${escapeHtml(g.reason)}</span>
+                              <span class="badge ${g.passed ? 'badge-completed' : g.gate === 'PRINCIPAL_APPROVAL' ? 'badge-awaiting' : 'badge-rejected'}">
+                                ${g.passed ? 'PASS' : g.gate === 'PRINCIPAL_APPROVAL' ? 'WAITING' : 'FAIL'}
+                              </span>
+                            </div>
+                          `,
+                            )
+                            .join('')}
                         </div>
-                        <pre class="code-block">${escapeHtml(JSON.stringify(sub.untrustedPayload, null, 2))}</pre>
-                      </div>
+                      </details>
                     </div>
                   `;
                 })
@@ -439,70 +453,65 @@ export async function renderPrincipalView(
               : ''
           }
 
-          <section class="panel" aria-label="Compiled Role-DAG Pipeline">
+          <section class="panel" aria-label="Job Steps">
             <div class="panel-header">
               <div>
-                <h2 class="panel-title">Compiled Role-DAG Pipeline</h2>
-                <p class="panel-sub">Topological order: <span class="mono">${escapeHtml(org.dagOrder.join(' -> '))}</span></p>
+                <h2 class="panel-title">Job Steps (${org.tasks.filter((t) => t.status === 'COMPLETED').length} of ${org.tasks.length} done)</h2>
+                <p class="panel-sub">Each step automatically unlocks the next once verified.</p>
               </div>
             </div>
 
-            <div class="dag-grid">
+            <div class="steps-list">
               ${org.tasks
                 .map((task, idx) => {
                   const hasDispute = disputedTaskIds.has(task.id);
+                  const isDone = task.status === 'COMPLETED';
+                  const isActive = task.status === 'OPEN' || task.status === 'CLAIMED' || task.status === 'AWAITING_PRINCIPAL_APPROVAL';
                   const shareUrl = task.workerLinkToken
                     ? `${window.location.origin}/worker/${encodeURIComponent(task.workerLinkToken)}`
                     : '';
                   return `
-                <article class="dag-node">
-                  <div class="dag-node-top">
-                    <div>
-                      <div class="dag-step">STEP ${idx + 1} &middot; ${escapeHtml(task.participantKind)}</div>
-                      <div class="dag-role-title">${escapeHtml(task.title)}</div>
+                <article class="job-step-card ${isActive ? 'is-active' : ''}">
+                  <div class="job-step-head">
+                    <div class="job-step-title-wrap">
+                      <div class="job-step-num ${isDone ? 'done' : ''}">${isDone ? '&#10003;' : idx + 1}</div>
+                      <div>
+                        <div style="font-weight:700;font-size:15px;">${escapeHtml(task.title)}</div>
+                        <div style="font-size:12.5px;color:var(--ink-secondary);">
+                          ${task.participantKind === 'AI_AGENT' ? 'AI Agent' : 'Human Worker'}
+                          &middot; <strong class="mono">${formatCents(task.payoutMinor, task.currency)}</strong>
+                          ${task.acceptance.holdback ? ` (${task.acceptance.holdback.bps / 100}% warranty hold)` : ''}
+                          ${task.acceptance.minTrustScore !== undefined ? ` &middot; Min Trust ${task.acceptance.minTrustScore}+` : ''}
+                        </div>
+                      </div>
                     </div>
-                    <span class="badge ${statusBadgeClass(task.status)}">${escapeHtml(task.status)}</span>
+                    <span class="badge ${statusBadgeClass(task.status)}">${escapeHtml(friendlyStatus(task.status))}</span>
                   </div>
 
-                  <div style="font-size:13px;color:var(--ink-secondary);">${escapeHtml(task.description)}</div>
-
-                  <div class="dag-meta">
-                    <span>Payout: <strong class="mono">${formatCents(task.payoutMinor, task.currency)}</strong></span>
-                    ${
-                      task.acceptance.holdback
-                        ? `<span>Holdback: <strong class="mono">${task.acceptance.holdback.bps / 100}%</strong></span>`
-                        : ''
-                    }
-                    ${
-                      task.acceptance.minTrustScore !== undefined
-                        ? `<span>Min Trust: <strong class="mono">${task.acceptance.minTrustScore}/100</strong></span>`
-                        : ''
-                    }
-                    <span>Deps: <span class="mono">${escapeHtml(task.dependsOn.length ? task.dependsOn.join(', ') : 'root')}</span></span>
-                  </div>
+                  <div style="font-size:13.5px;color:var(--ink-secondary);">${escapeHtml(task.description)}</div>
 
                   ${
-                    task.principalOtpCode
+                    task.principalOtpCode && !isDone
                       ? `
-                    <div class="otp-box">
-                      <div>
-                        <div style="font-size:11px;font-weight:600;color:var(--ink-muted);text-transform:uppercase;">Principal-Only On-Site OTP</div>
-                        <div class="otp-code">${escapeHtml(task.principalOtpCode)}</div>
+                    <div>
+                      <div class="otp-pill">
+                        <span style="font-size:12px;color:var(--ink-secondary);">Your secret on-site code:</span>
+                        <span class="otp-code">${escapeHtml(task.principalOtpCode)}</span>
+                        <button class="btn btn-sm" data-copy-text="${escapeHtml(task.principalOtpCode)}" data-copy-label="On-site code copied!" type="button">Copy</button>
                       </div>
-                      <button class="btn btn-sm" data-copy-text="${escapeHtml(task.principalOtpCode)}" data-copy-label="OTP copied" type="button">Copy OTP</button>
                     </div>
                   `
                       : ''
                   }
 
                   ${
-                    task.workerLinkToken
+                    task.workerLinkToken && (task.status === 'OPEN' || task.status === 'CLAIMED')
                       ? `
-                    <div style="display:flex;gap:6px;flex-wrap:wrap;">
+                    <div style="display:flex;gap:8px;flex-wrap:wrap;">
                       <button class="btn btn-sm btn-primary" data-worker-token="${escapeHtml(task.workerLinkToken)}" type="button">
-                        ${task.participantKind === 'AI_AGENT' ? 'Open Agent Task View' : 'Open 1-Tap Worker Link'}
+                        ${task.participantKind === 'AI_AGENT' ? 'Open Step View' : 'Open Worker View'}
                       </button>
-                      <button class="btn btn-sm" data-copy-text="${escapeHtml(shareUrl)}" data-copy-label="Shareable link copied" type="button">
+                      <button class="btn btn-sm" data-copy-text="${escapeHtml(shareUrl)}" data-copy-label="Job link copied!" type="button">
                         Copy Share Link
                       </button>
                     </div>
@@ -511,45 +520,39 @@ export async function renderPrincipalView(
                   }
 
                   ${
-                    task.status === 'COMPLETED' && task.approvedParticipantId
+                    isDone && task.approvedParticipantId
                       ? task.principalRating
                         ? `
-                      <div style="border-top:1px solid var(--border-hairline);padding-top:9px;font-size:12px;display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
+                      <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;font-size:12.5px;">
                         <span class="badge badge-completed">
-                          ${'&#9733;'.repeat(task.principalRating.rating)}${'&#9734;'.repeat(5 - task.principalRating.rating)} Verified Rating
+                          ${'&#9733;'.repeat(task.principalRating.rating)}${'&#9734;'.repeat(5 - task.principalRating.rating)} Rated
                         </span>
-                        ${
-                          task.principalRating.comment
-                            ? `<span style="color:var(--ink-secondary);">&ldquo;${escapeHtml(task.principalRating.comment)}&rdquo;</span>`
-                            : ''
-                        }
+                        ${task.principalRating.comment ? `<span style="color:var(--ink-secondary);">&ldquo;${escapeHtml(task.principalRating.comment)}&rdquo;</span>` : ''}
                       </div>
                     `
                         : `
-                      <div style="border-top:1px solid var(--border-hairline);padding-top:9px;display:flex;flex-direction:column;gap:6px;">
-                        <div style="font-size:11px;font-weight:700;color:var(--ink-secondary);text-transform:uppercase;">Rate Completed ${escapeHtml(task.participantKind === 'AI_AGENT' ? 'AI Agent' : 'Worker')}</div>
-                        <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;">
-                          <select data-rate-score="${escapeHtml(task.id)}" aria-label="Star rating" style="width:auto;padding:5px 8px;font-size:12px;">
-                            <option value="5">&#9733;&#9733;&#9733;&#9733;&#9733; (5 - Excellent)</option>
-                            <option value="4">&#9733;&#9733;&#9733;&#9733; (4 - Good)</option>
-                            <option value="3">&#9733;&#9733;&#9733; (3 - Acceptable)</option>
-                            <option value="2">&#9733;&#9733; (2 - Poor)</option>
-                            <option value="1">&#9733; (1 - Unacceptable)</option>
-                          </select>
-                          <input data-rate-comment="${escapeHtml(task.id)}" type="text" placeholder="Optional review note..." style="flex:1;min-width:120px;padding:5px 8px;font-size:12px;" />
-                          <button class="btn btn-sm btn-primary" data-rate-task="${escapeHtml(task.id)}" type="button">Submit Rating</button>
-                        </div>
+                      <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;padding-top:6px;border-top:1px solid var(--border-hairline);">
+                        <span style="font-size:12px;font-weight:600;color:var(--ink-secondary);">Rate this ${task.participantKind === 'AI_AGENT' ? 'AI Agent' : 'Worker'}:</span>
+                        <select data-rate-score="${escapeHtml(task.id)}" aria-label="Star rating" style="width:auto;padding:5px 8px;font-size:12px;">
+                          <option value="5">&#9733;&#9733;&#9733;&#9733;&#9733; (5)</option>
+                          <option value="4">&#9733;&#9733;&#9733;&#9733; (4)</option>
+                          <option value="3">&#9733;&#9733;&#9733; (3)</option>
+                          <option value="2">&#9733;&#9733; (2)</option>
+                          <option value="1">&#9733; (1)</option>
+                        </select>
+                        <input data-rate-comment="${escapeHtml(task.id)}" type="text" placeholder="Short review (optional)" style="flex:1;min-width:140px;max-width:260px;padding:5px 8px;font-size:12px;" />
+                        <button class="btn btn-sm btn-primary" data-rate-task="${escapeHtml(task.id)}" type="button">Save Rating</button>
                       </div>
                     `
                       : ''
                   }
 
                   ${
-                    task.status === 'COMPLETED' && task.acceptance.holdback && org.balances.holdbackHeldMinor > 0 && !hasDispute
+                    isDone && task.acceptance.holdback && org.balances.holdbackHeldMinor > 0 && !hasDispute
                       ? `
                     <div>
                       <button class="btn btn-sm btn-danger" data-dispute-task="${escapeHtml(task.id)}" type="button">
-                        Place Dispute Hold on Holdback
+                        Report Issue (Freeze Warranty Hold)
                       </button>
                     </div>
                   `
@@ -559,16 +562,14 @@ export async function renderPrincipalView(
                   ${
                     hasDispute
                       ? `
-                    <div style="border-top:1px solid var(--border-hairline);padding-top:10px;display:flex;flex-direction:column;gap:8px;">
-                      <div class="badge badge-dispute" style="align-self:flex-start;">DISPUTE HOLD ACTIVE</div>
-                      <div style="display:flex;gap:6px;flex-wrap:wrap;">
-                        <button class="btn btn-sm btn-danger" data-resolve-task="${escapeHtml(task.id)}" data-resolution="REFUND_PRINCIPAL" type="button">
-                          Resolve: Refund Principal
-                        </button>
-                        <button class="btn btn-sm btn-approve" data-resolve-task="${escapeHtml(task.id)}" data-resolution="RELEASE_WORKER" type="button">
-                          Resolve: Release to Worker
-                        </button>
-                      </div>
+                    <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;padding-top:8px;border-top:1px solid var(--border-hairline);">
+                      <span class="badge badge-dispute">Warranty Hold Frozen</span>
+                      <button class="btn btn-sm btn-danger" data-resolve-task="${escapeHtml(task.id)}" data-resolution="REFUND_PRINCIPAL" type="button">
+                        Refund Me
+                      </button>
+                      <button class="btn btn-sm btn-approve" data-resolve-task="${escapeHtml(task.id)}" data-resolution="RELEASE_WORKER" type="button">
+                        Release to Worker
+                      </button>
                     </div>
                   `
                       : ''
@@ -580,80 +581,85 @@ export async function renderPrincipalView(
             </div>
           </section>
 
-          <div class="split-2">
-            <section class="panel" aria-label="Append-Only Minor-Unit Escrow Ledger">
-              <div class="panel-header">
-                <div>
-                  <h2 class="panel-title">Append-Only Escrow Ledger</h2>
-                  <p class="panel-sub">Immutable integer minor-unit (BIGINT cents) entries with unique idempotency keys.</p>
-                </div>
-              </div>
-              <div class="table-wrap">
-                <table>
-                  <thead>
-                    <tr>
-                      <th>Type</th>
-                      <th>Amount</th>
-                      <th>Actor</th>
-                      <th>Reason</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    ${org.ledger
-                      .map(
-                        (e) => `
-                      <tr>
-                        <td><span class="badge ${statusBadgeClass(e.entryType)}">${escapeHtml(e.entryType)}</span></td>
-                        <td class="mono"><strong>${formatCents(e.amountMinor, e.currency)}</strong><div style="font-size:11px;color:var(--ink-muted);">${e.amountMinor} minor</div></td>
-                        <td class="mono" style="font-size:12px;">${escapeHtml(e.actorType)}</td>
-                        <td style="font-size:12px;color:var(--ink-secondary);">${escapeHtml(e.reason)}</td>
-                      </tr>
-                    `,
-                      )
-                      .join('')}
-                  </tbody>
-                </table>
-              </div>
-            </section>
+          <details class="drawer">
+            <summary>
+              <span>Escrow Ledger &amp; Security Log</span>
+              <span style="display:flex;gap:6px;align-items:center;">
+                <span class="badge badge-blocked">${org.ledger.length} payments</span>
+                ${
+                  securityAlertCount > 0
+                    ? `<span class="badge badge-rejected">${securityAlertCount} blocked attack${securityAlertCount === 1 ? '' : 's'}</span>`
+                    : `<span class="badge badge-completed">0 alerts</span>`
+                }
+              </span>
+            </summary>
 
-            <section class="panel" aria-label="Security and Protocol Audit Events">
-              <div class="panel-header">
-                <div>
-                  <h2 class="panel-title">Security &amp; Audit Events</h2>
-                  <p class="panel-sub">Tracks quarantined injection detections, blocked unauthorized calls, and approvals.</p>
+            <div style="margin-top:16px;display:grid;gap:18px;">
+              <div>
+                <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;flex-wrap:wrap;gap:8px;">
+                  <strong style="font-size:13.5px;">Append-Only Money Ledger (${org.balances.balanced ? 'Balanced' : 'Check'})</strong>
+                  <button id="btn-run-sweep" class="btn btn-sm" type="button">Run Auto-Refund / Holdback Check</button>
+                </div>
+                <div class="table-wrap">
+                  <table>
+                    <thead>
+                      <tr>
+                        <th>Action</th>
+                        <th>Amount</th>
+                        <th>Who</th>
+                        <th>Details</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      ${org.ledger
+                        .map(
+                          (e) => `
+                        <tr>
+                          <td><span class="badge ${statusBadgeClass(e.entryType)}">${escapeHtml(e.entryType)}</span></td>
+                          <td class="mono"><strong>${formatCents(e.amountMinor, e.currency)}</strong></td>
+                          <td style="font-size:12px;">${escapeHtml(e.actorType)}</td>
+                          <td style="font-size:12px;color:var(--ink-secondary);">${escapeHtml(e.reason)}</td>
+                        </tr>
+                      `,
+                        )
+                        .join('')}
+                    </tbody>
+                  </table>
                 </div>
               </div>
-              <div class="table-wrap">
-                <table>
-                  <thead>
-                    <tr>
-                      <th>Severity</th>
-                      <th>Event</th>
-                      <th>Actor</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    ${org.auditEvents
-                      .slice()
-                      .reverse()
-                      .map(
-                        (ev) => `
+
+              <div>
+                <strong style="font-size:13.5px;display:block;margin-bottom:8px;">Security &amp; Activity Log</strong>
+                <div class="table-wrap">
+                  <table>
+                    <thead>
                       <tr>
-                        <td><span class="badge ${ev.severity === 'SECURITY_ALERT' ? 'badge-rejected' : ev.severity === 'WARN' ? 'badge-awaiting' : 'badge-blocked'}">${escapeHtml(ev.severity)}</span></td>
-                        <td>
-                          <div class="mono" style="font-size:12px;font-weight:600;">${escapeHtml(ev.eventType)}</div>
-                          <div style="font-size:11px;color:var(--ink-muted);">${escapeHtml(JSON.stringify(ev.details).slice(0, 120))}</div>
-                        </td>
-                        <td class="mono" style="font-size:11px;color:var(--ink-secondary);">${escapeHtml(ev.actorType)}</td>
+                        <th>Level</th>
+                        <th>Event</th>
                       </tr>
-                    `,
-                      )
-                      .join('')}
-                  </tbody>
-                </table>
+                    </thead>
+                    <tbody>
+                      ${org.auditEvents
+                        .slice()
+                        .reverse()
+                        .map(
+                          (ev) => `
+                        <tr>
+                          <td><span class="badge ${ev.severity === 'SECURITY_ALERT' ? 'badge-rejected' : ev.severity === 'WARN' ? 'badge-awaiting' : 'badge-blocked'}">${escapeHtml(ev.severity === 'SECURITY_ALERT' ? 'BLOCKED' : ev.severity)}</span></td>
+                          <td>
+                            <div class="mono" style="font-size:12px;font-weight:600;">${escapeHtml(ev.eventType)}</div>
+                            <div style="font-size:11.5px;color:var(--ink-muted);">${escapeHtml(JSON.stringify(ev.details).slice(0, 120))}</div>
+                          </td>
+                        </tr>
+                      `,
+                        )
+                        .join('')}
+                    </tbody>
+                  </table>
+                </div>
               </div>
-            </section>
-          </div>
+            </div>
+          </details>
         `
               : ''
         }
@@ -662,9 +668,7 @@ export async function renderPrincipalView(
 
     const setFeedback = (type: 'success' | 'error' | 'info', msg: string) => {
       const box = container.querySelector('#console-feedback');
-      if (box) {
-        box.innerHTML = `<div class="alert alert-${type}">${escapeHtml(msg)}</div>`;
-      }
+      if (box) box.innerHTML = `<div class="alert alert-${type}">${escapeHtml(msg)}</div>`;
     };
 
     container.querySelector('#btn-new-org')?.addEventListener('click', callbacks.onNavigateCreateOrg);
@@ -673,18 +677,18 @@ export async function renderPrincipalView(
 
     container.querySelector('#btn-sign-out')?.addEventListener('click', () => {
       callbacks.onSetSession(null);
-      showToast('Signed out of Principal Console', 'info');
+      showToast('Signed out', 'info');
       void callbacks.onRefresh();
     });
 
     container.querySelector('#btn-copy-creds')?.addEventListener('click', async () => {
-      await copyToClipboard(`Principal ID: ${session.principalId}\nAuth Token: ${session.principalAuthToken}`);
-      showToast('Principal ID & Auth Token copied to clipboard', 'success');
+      await copyToClipboard(`Account ID: ${session.principalId}\nSecret Key: ${session.principalAuthToken}`);
+      showToast('Account ID & Secret Key copied', 'success');
     });
 
     container.querySelector('#btn-banner-copy-token')?.addEventListener('click', async () => {
-      await copyToClipboard(`Principal ID: ${session.principalId}\nAuth Token: ${session.principalAuthToken}`);
-      showToast('Credentials copied — keep this token private!', 'success');
+      await copyToClipboard(`Account ID: ${session.principalId}\nSecret Key: ${session.principalAuthToken}`);
+      showToast('Secret Key copied — keep it private!', 'success');
     });
 
     container.querySelector('#btn-dismiss-token-banner')?.addEventListener('click', () => {
@@ -692,7 +696,6 @@ export async function renderPrincipalView(
       void callbacks.onRefresh();
     });
 
-    // Edit budget cap
     const editCapBox = container.querySelector<HTMLElement>('#edit-cap-box');
     container.querySelector('#btn-edit-cap')?.addEventListener('click', () => {
       if (editCapBox) editCapBox.style.display = editCapBox.style.display === 'none' ? 'block' : 'none';
@@ -709,14 +712,13 @@ export async function renderPrincipalView(
           principalToken: session.principalAuthToken,
           body: { budgetCapMinor },
         });
-        showToast(`Budget cap updated to ${formatCents(budgetCapMinor, principal.currency)}`, 'success');
+        showToast(`Budget limit updated to ${formatCents(budgetCapMinor, principal.currency)}`, 'success');
         await callbacks.onRefresh();
       } catch (err) {
         setFeedback('error', (err as Error).message);
       }
     });
 
-    // Org switcher
     container.querySelector<HTMLSelectElement>('#select-org')?.addEventListener('change', (e) => {
       const nextOrgId = (e.target as HTMLSelectElement).value;
       callbacks.onSetSession({ ...session, activeOrgId: nextOrgId });
@@ -728,7 +730,7 @@ export async function renderPrincipalView(
     container.querySelector('#btn-run-sweep')?.addEventListener('click', async () => {
       try {
         const res = await apiRequest<{ report: Record<string, unknown> }>('POST', '/v1/maintenance/sweep');
-        showToast(`Sweep done: ${JSON.stringify(res.report)}`, 'info');
+        showToast(`Auto-check complete: ${JSON.stringify(res.report)}`, 'info');
         await callbacks.onRefresh();
       } catch (err) {
         setFeedback('error', (err as Error).message);
@@ -740,9 +742,9 @@ export async function renderPrincipalView(
         try {
           await apiRequest('POST', `/v1/orgs/${encodeURIComponent(org.id)}/close`, {
             principalToken: session.principalAuthToken,
-            body: { reason: 'Closed from Principal Console' },
+            body: { reason: 'Closed by owner' },
           });
-          showToast('Organization closed & unused escrow refunded', 'success');
+          showToast('Job closed & unused budget refunded', 'success');
           await callbacks.onRefresh();
         } catch (err) {
           setFeedback('error', (err as Error).message);
@@ -752,10 +754,8 @@ export async function renderPrincipalView(
 
     container.querySelectorAll<HTMLButtonElement>('[data-copy-text]').forEach((btn) => {
       btn.addEventListener('click', async () => {
-        const text = btn.dataset.copyText ?? '';
-        const label = btn.dataset.copyLabel ?? 'Copied';
-        await copyToClipboard(text);
-        showToast(label, 'success');
+        await copyToClipboard(btn.dataset.copyText ?? '');
+        showToast(btn.dataset.copyLabel ?? 'Copied', 'success');
       });
     });
 
@@ -774,9 +774,9 @@ export async function renderPrincipalView(
         try {
           await apiRequest('POST', `/v1/tasks/${encodeURIComponent(taskId)}/approve`, {
             principalToken: session.principalAuthToken,
-            body: { submissionId, note: '1-Tap approved in Principal Console' },
+            body: { submissionId, note: '1-Tap approved by owner' },
           });
-          showToast('Task approved & escrow released!', 'success');
+          showToast('Approved & payment released!', 'success');
           await callbacks.onRefresh();
         } catch (err) {
           btn.disabled = false;
@@ -793,9 +793,9 @@ export async function renderPrincipalView(
         try {
           await apiRequest('POST', `/v1/tasks/${encodeURIComponent(taskId)}/reject`, {
             principalToken: session.principalAuthToken,
-            body: { submissionId, reason: 'Rejected by Principal in Console', reopenTask: true },
+            body: { submissionId, reason: 'Rejected by owner', reopenTask: true },
           });
-          showToast('Submission rejected & task reopened', 'info');
+          showToast('Work rejected & step reopened ($0 paid)', 'info');
           await callbacks.onRefresh();
         } catch (err) {
           btn.disabled = false;
@@ -811,9 +811,9 @@ export async function renderPrincipalView(
         try {
           await apiRequest('POST', `/v1/tasks/${encodeURIComponent(taskId)}/dispute`, {
             principalToken: session.principalAuthToken,
-            body: { reason: 'Dispute placed during warranty holdback window' },
+            body: { reason: 'Issue reported during warranty window' },
           });
-          showToast('DISPUTE_HOLD placed — auto-release paused', 'info');
+          showToast('Warranty hold frozen pending your resolution', 'info');
           await callbacks.onRefresh();
         } catch (err) {
           btn.disabled = false;
@@ -832,13 +832,10 @@ export async function renderPrincipalView(
             principalToken: session.principalAuthToken,
             body: {
               resolution,
-              reason:
-                resolution === 'REFUND_PRINCIPAL'
-                  ? 'Dispute upheld — refunded to Principal'
-                  : 'Dispute cleared — released to worker',
+              reason: resolution === 'REFUND_PRINCIPAL' ? 'Refunded to owner' : 'Released to worker',
             },
           });
-          showToast(`Dispute resolved (${resolution})`, 'success');
+          showToast(resolution === 'REFUND_PRINCIPAL' ? 'Refunded to your balance' : 'Released to worker', 'success');
           await callbacks.onRefresh();
         } catch (err) {
           btn.disabled = false;
@@ -864,10 +861,7 @@ export async function renderPrincipalView(
               body: { rating, comment },
             },
           );
-          showToast(
-            `Rated ${rating}★ — Participant Trust Score is now ${res.reputation.trustScore}/100 (${res.reputation.tier})`,
-            'success',
-          );
+          showToast(`Saved ${rating}★ rating — Trust Score is now ${res.reputation.trustScore}/100`, 'success');
           await callbacks.onRefresh();
         } catch (err) {
           btn.disabled = false;
@@ -877,13 +871,13 @@ export async function renderPrincipalView(
     });
   } catch (err) {
     container.innerHTML = `
-      <main class="shell">
+      <main class="shell-narrow">
         <div class="alert alert-error">
-          Session could not be loaded (${escapeHtml((err as Error).message)}). The server database may have been reset.
+          Could not load your saved session (${escapeHtml((err as Error).message)}).
         </div>
         <div style="display:flex;gap:10px;flex-wrap:wrap;">
-          <button id="btn-clear-stale" class="btn btn-primary" type="button">Sign In / Create Principal</button>
-          <button id="btn-retry-seed" class="btn" type="button">Launch Fresh Burst Pipe Demo</button>
+          <button id="btn-clear-stale" class="btn btn-primary" type="button">Back to Start</button>
+          <button id="btn-retry-seed" class="btn" type="button">Try Live Demo (\$650)</button>
         </div>
       </main>
     `;
@@ -891,13 +885,11 @@ export async function renderPrincipalView(
       callbacks.onSetSession(null);
       void callbacks.onRefresh();
     });
-    container.querySelector('#btn-retry-seed')?.addEventListener('click', () => {
-      void callbacks.onSeedDemo();
-    });
+    container.querySelector('#btn-retry-seed')?.addEventListener('click', () => void callbacks.onSeedDemo());
   }
 }
 
-function renderPrincipalOnboarding(
+function renderSimpleStartScreen(
   container: HTMLElement,
   callbacks: {
     onSetSession: (session: PrincipalSession | null) => void;
@@ -905,132 +897,150 @@ function renderPrincipalOnboarding(
     onRefresh: () => Promise<void>;
   },
 ) {
-  container.innerHTML = `
-    <main class="shell">
-      <div class="onboarding-hero">
-        <h1>Delegate with Hard Caps &amp; Deterministic Escrow</h1>
-        <p>
-          Create a Principal account to spin up temporary AI + human Role-DAG organizations,
-          enforce deterministic Geo/OTP &amp; JSON Schema gates, and release funds only on verified
-          proof or your explicit 1-Tap approval.
-        </p>
-      </div>
-
-      <div id="onboarding-feedback"></div>
-
-      <div class="onboarding-grid">
-        <section class="panel">
-          <h2 class="panel-title">Create Principal Account</h2>
-          <p class="panel-sub" style="margin-bottom:14px;">Set your hard spending cap in USD. You will receive a private 1-Tap approval token.</p>
-          <form id="form-create-principal" class="form-grid">
-            <label class="field">
-              Your Name / Organization
-              <input id="reg-name" type="text" placeholder="e.g. Elena Vance" required />
-            </label>
-            <label class="field">
-              Hard Budget Cap (USD)
-              <input id="reg-cap" type="number" min="10" step="1" value="1500" required />
-            </label>
-            <button class="btn btn-primary" type="submit">Create Principal Account</button>
-          </form>
-        </section>
-
-        <section class="panel">
-          <h2 class="panel-title">Sign In as Existing Principal</h2>
-          <p class="panel-sub" style="margin-bottom:14px;">Restore your console using your Principal ID and secret authorization token.</p>
-          <form id="form-signin-principal" class="form-grid">
-            <label class="field">
-              Principal ID
-              <input id="login-id" type="text" placeholder="pri_..." required />
-            </label>
-            <label class="field">
-              Principal Secret Token
-              <input id="login-token" type="password" placeholder="lid_ptok_..." required />
-            </label>
-            <button class="btn" type="submit">Verify &amp; Sign In</button>
-          </form>
-        </section>
-
-        <section class="panel" style="display:flex;flex-direction:column;justify-content:space-between;">
-          <div>
-            <h2 class="panel-title">Interactive Sandbox: Burst Pipe (\$650)</h2>
-            <p class="panel-sub" style="margin-bottom:14px;">
-              Instantly spin up a pre-seeded 3-role DAG (Diagnostic AI &rarr; Verified Plumber &rarr; Claim AI)
-              with a blocked prompt-injection + missing-OTP attack already recorded in the audit log.
-            </p>
-            <ul style="margin:0 0 18px;padding-left:18px;font-size:13px;color:var(--ink-secondary);line-height:1.7;">
-              <li>Diagnostic AI auto-verified (\$50 released)</li>
-              <li>Rogue injection + missing OTP attack blocked (\$0)</li>
-              <li>Verified Plumber ready via 1-Tap Worker Link + OTP</li>
-            </ul>
-          </div>
-          <button id="btn-onboarding-demo" class="btn btn-approve" type="button">
-            Launch Burst Pipe Demo (\$650 Cap)
+  const draw = () => {
+    container.innerHTML = `
+      <main class="shell-narrow">
+        <section class="hero-card">
+          <h1>Safe AI + Human Jobs, Paid Only on Proof.</h1>
+          <p>
+            Set a hard spending cap, let AI agents and verified human workers complete each step,
+            and release payment only after automatic checks or your 1-tap approval.
+          </p>
+          <button id="btn-hero-demo" class="btn btn-lg btn-approve" type="button">
+            Try Live Demo (\$650 Burst Pipe Repair)
           </button>
-        </section>
-      </div>
-    </main>
-  `;
 
-  const setError = (msg: string) => {
-    const box = container.querySelector('#onboarding-feedback');
-    if (box) box.innerHTML = `<div class="alert alert-error">${escapeHtml(msg)}</div>`;
+          <div class="steps-strip">
+            <div class="step-tile">
+              <div class="step-num">1</div>
+              <strong>Lock a Hard Cap</strong>
+              <span>Set your max budget. AI agents can never overspend or move money directly.</span>
+            </div>
+            <div class="step-tile">
+              <div class="step-num">2</div>
+              <strong>Verify Every Step</strong>
+              <span>Work is checked via GPS, photo proof, secret on-site codes, and Trust Scores.</span>
+            </div>
+            <div class="step-tile">
+              <div class="step-num">3</div>
+              <strong>1-Tap Pay &amp; Refund</strong>
+              <span>Tap Approve to pay, rate 1–5★, and get any unused budget refunded automatically.</span>
+            </div>
+          </div>
+        </section>
+
+        <section class="panel">
+          <div class="subtabs">
+            <button id="auth-tab-create" class="subtab ${authTab === 'create' ? 'active' : ''}" type="button">
+              Create Your Account
+            </button>
+            <button id="auth-tab-signin" class="subtab ${authTab === 'signin' ? 'active' : ''}" type="button">
+              Sign In
+            </button>
+          </div>
+
+          <div id="onboarding-feedback"></div>
+
+          ${
+            authTab === 'create'
+              ? `
+            <form id="form-create-principal" class="form-grid">
+              <div class="form-row-2">
+                <label class="field">
+                  Your Name
+                  <input id="reg-name" type="text" placeholder="e.g. Elena Vance" required />
+                </label>
+                <label class="field">
+                  Max Spending Limit (USD)
+                  <input id="reg-cap" type="number" min="10" step="1" value="1500" required />
+                </label>
+              </div>
+              <button class="btn btn-primary" type="submit">Create Account</button>
+            </form>
+          `
+              : `
+            <form id="form-signin-principal" class="form-grid">
+              <div class="form-row-2">
+                <label class="field">
+                  Account ID
+                  <input id="login-id" type="text" placeholder="pri_..." required />
+                </label>
+                <label class="field">
+                  Secret Key
+                  <input id="login-token" type="password" placeholder="lid_ptok_..." required />
+                </label>
+              </div>
+              <button class="btn btn-primary" type="submit">Sign In</button>
+            </form>
+          `
+          }
+        </section>
+      </main>
+    `;
+
+    const setError = (msg: string) => {
+      const box = container.querySelector('#onboarding-feedback');
+      if (box) box.innerHTML = `<div class="alert alert-error">${escapeHtml(msg)}</div>`;
+    };
+
+    container.querySelector('#btn-hero-demo')?.addEventListener('click', () => void callbacks.onSeedDemo());
+    container.querySelector('#auth-tab-create')?.addEventListener('click', () => {
+      authTab = 'create';
+      draw();
+    });
+    container.querySelector('#auth-tab-signin')?.addEventListener('click', () => {
+      authTab = 'signin';
+      draw();
+    });
+
+    container.querySelector('#form-create-principal')?.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      try {
+        const name = (container.querySelector('#reg-name') as HTMLInputElement).value.trim();
+        const capDollars = Number((container.querySelector('#reg-cap') as HTMLInputElement).value);
+        const res = await apiRequest<{
+          principal: { id: string; name: string };
+          authToken: string;
+        }>('POST', '/v1/principals', {
+          body: { name, budgetCapMinor: dollarsToMinor(capDollars), currency: 'USD' },
+        });
+        callbacks.onSetSession({
+          principalId: res.principal.id,
+          principalAuthToken: res.authToken,
+          principalName: res.principal.name,
+          justCreated: true,
+        });
+        showToast(`Welcome, ${res.principal.name}!`, 'success');
+        await callbacks.onRefresh();
+      } catch (err) {
+        setError((err as Error).message);
+      }
+    });
+
+    container.querySelector('#form-signin-principal')?.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      try {
+        const principalId = (container.querySelector('#login-id') as HTMLInputElement).value.trim();
+        const token = (container.querySelector('#login-token') as HTMLInputElement).value.trim();
+        const res = await apiRequest<{
+          principal: { id: string; name: string };
+          organizations: OrgSummary[];
+        }>('POST', `/v1/principals/${encodeURIComponent(principalId)}/verify`, {
+          principalToken: token,
+        });
+        callbacks.onSetSession({
+          principalId: res.principal.id,
+          principalAuthToken: token,
+          principalName: res.principal.name,
+          activeOrgId: res.organizations[0]?.id,
+        });
+        showToast(`Signed in as ${res.principal.name}`, 'success');
+        await callbacks.onRefresh();
+      } catch (err) {
+        setError((err as Error).message);
+      }
+    });
   };
 
-  container.querySelector('#form-create-principal')?.addEventListener('submit', async (e) => {
-    e.preventDefault();
-    try {
-      const name = (container.querySelector('#reg-name') as HTMLInputElement).value.trim();
-      const capDollars = Number((container.querySelector('#reg-cap') as HTMLInputElement).value);
-      const budgetCapMinor = dollarsToMinor(capDollars);
-
-      const res = await apiRequest<{
-        principal: { id: string; name: string };
-        authToken: string;
-      }>('POST', '/v1/principals', {
-        body: { name, budgetCapMinor, currency: 'USD' },
-      });
-
-      callbacks.onSetSession({
-        principalId: res.principal.id,
-        principalAuthToken: res.authToken,
-        principalName: res.principal.name,
-        justCreated: true,
-      });
-      showToast(`Principal "${res.principal.name}" created!`, 'success');
-      await callbacks.onRefresh();
-    } catch (err) {
-      setError((err as Error).message);
-    }
-  });
-
-  container.querySelector('#form-signin-principal')?.addEventListener('submit', async (e) => {
-    e.preventDefault();
-    try {
-      const principalId = (container.querySelector('#login-id') as HTMLInputElement).value.trim();
-      const token = (container.querySelector('#login-token') as HTMLInputElement).value.trim();
-
-      const res = await apiRequest<{
-        principal: { id: string; name: string };
-        organizations: OrgSummary[];
-      }>('POST', `/v1/principals/${encodeURIComponent(principalId)}/verify`, {
-        principalToken: token,
-      });
-
-      callbacks.onSetSession({
-        principalId: res.principal.id,
-        principalAuthToken: token,
-        principalName: res.principal.name,
-        activeOrgId: res.organizations[0]?.id,
-      });
-      showToast(`Signed in as ${res.principal.name}`, 'success');
-      await callbacks.onRefresh();
-    } catch (err) {
-      setError((err as Error).message);
-    }
-  });
-
-  container.querySelector('#btn-onboarding-demo')?.addEventListener('click', () => {
-    void callbacks.onSeedDemo();
-  });
+  draw();
 }

@@ -70,7 +70,7 @@ async function seedDemo(): Promise<void> {
       plumberWorkerLinkToken: seeded.plumberWorkerLinkToken ?? undefined,
       samplePhotoSha256: seeded.samplePhotoSha256,
     });
-    showToast('Burst Pipe ($650 cap) demo seeded!', 'success');
+    showToast('Burst Pipe ($650) live demo ready!', 'success');
     navigate('#principal');
     await render();
   } catch (err) {
@@ -87,31 +87,26 @@ async function render(): Promise<void> {
         <div id="brand-home" class="brand" role="button" tabindex="0">
           <div class="brand-mark">LID</div>
           <div>
-            <div class="brand-title">LID v0.1</div>
-            <div class="brand-sub">Deterministic Verification &amp; Escrow</div>
+            <div class="brand-title">LID</div>
+            <div class="brand-sub">Safe AI + Human Escrow</div>
           </div>
         </div>
 
-        <nav class="nav-tabs" aria-label="Primary Navigation">
+        <nav class="nav-tabs" aria-label="Main Navigation">
           <button id="tab-principal" class="nav-tab ${route.kind === 'principal' ? 'active' : ''}" type="button">
-            Principal Console
+            My Jobs
           </button>
           <button id="tab-create" class="nav-tab ${route.kind === 'create' ? 'active' : ''}" type="button">
-            New Org
+            Create Job
           </button>
           <button id="tab-tasks" class="nav-tab ${route.kind === 'tasks' ? 'active' : ''}" type="button">
-            Open Tasks &amp; MCP
-          </button>
-          <button id="tab-worker" class="nav-tab ${route.kind === 'worker' ? 'active' : ''}" type="button">
-            1-Tap Worker Link
+            Workers &amp; Agents
           </button>
         </nav>
 
-        <div class="topbar-actions">
-          <button id="btn-top-seed" class="btn btn-primary btn-sm" type="button">
-            Burst Pipe Demo
-          </button>
-        </div>
+        <button id="btn-top-seed" class="btn btn-sm btn-approve" type="button">
+          Try Live Demo
+        </button>
       </div>
     </header>
     <div id="view-outlet"></div>
@@ -121,13 +116,7 @@ async function render(): Promise<void> {
   root.querySelector('#tab-principal')?.addEventListener('click', () => navigate('#principal'));
   root.querySelector('#tab-create')?.addEventListener('click', () => navigate('#create'));
   root.querySelector('#tab-tasks')?.addEventListener('click', () => navigate('#tasks'));
-  root.querySelector('#tab-worker')?.addEventListener('click', () => {
-    const token = session?.plumberWorkerLinkToken;
-    navigate(token ? `#worker/${encodeURIComponent(token)}` : '#worker');
-  });
-  root.querySelector('#btn-top-seed')?.addEventListener('click', () => {
-    void seedDemo();
-  });
+  root.querySelector('#btn-top-seed')?.addEventListener('click', () => void seedDemo());
 
   const outlet = root.querySelector<HTMLElement>('#view-outlet')!;
 

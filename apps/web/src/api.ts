@@ -127,3 +127,66 @@ export function showToast(message: string, variant: 'success' | 'error' | 'info'
     setTimeout(() => toast.remove(), 220);
   }, 3200);
 }
+
+export function friendlyStatus(status: string): string {
+  switch (status) {
+    case 'BLOCKED':
+      return 'Waiting on Earlier Step';
+    case 'OPEN':
+      return 'Ready for Worker';
+    case 'CLAIMED':
+      return 'In Progress';
+    case 'AWAITING_PRINCIPAL_APPROVAL':
+      return 'Needs Your Approval';
+    case 'COMPLETED':
+      return 'Done & Paid';
+    case 'CANCELLED':
+      return 'Cancelled';
+    case 'EXPIRED':
+      return 'Expired';
+    case 'ACTIVE':
+      return 'Active';
+    case 'CLOSED':
+      return 'Closed';
+    default:
+      return status;
+  }
+}
+
+export function humanizeKey(key: string): string {
+  return key
+    .replace(/([A-Z])/g, ' $1')
+    .replace(/[_-]+/g, ' ')
+    .replace(/^\s*\w/, (c) => c.toUpperCase())
+    .trim();
+}
+
+export function renderKeyValuesHtml(obj: Record<string, unknown>): string {
+  const entries = Object.entries(obj).filter(([, v]) => v !== undefined && v !== null && v !== '');
+  if (entries.length === 0) {
+    return `<div style="font-size:13px;color:var(--ink-muted);">No additional details</div>`;
+  }
+  return `
+    <div class="kv-list">
+      ${entries
+        .map(([k, v]) => {
+          const valStr = Array.isArray(v)
+            ? v.map((item) => (typeof item === 'object' ? JSON.stringify(item) : String(item))).join(', ')
+            : typeof v === 'boolean'
+              ? v
+                ? 'Yes'
+                : 'No'
+              : typeof v === 'object'
+                ? JSON.stringify(v)
+                : String(v);
+          return `
+            <div class="kv-row">
+              <span class="kv-key">${escapeHtml(humanizeKey(k))}</span>
+              <span class="kv-val">${escapeHtml(valStr)}</span>
+            </div>
+          `;
+        })
+        .join('')}
+    </div>
+  `;
+}

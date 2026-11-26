@@ -4,6 +4,8 @@ import {
   escapeHtml,
   formatCents,
   formatTimeRemaining,
+  friendlyStatus,
+  renderKeyValuesHtml,
   showToast,
 } from '../api.js';
 import type { PrincipalSession } from '../state.js';
@@ -15,7 +17,6 @@ interface JsonSchemaProperty {
   minimum?: number;
   maximum?: number;
   items?: { type?: string };
-  description?: string;
 }
 
 interface ScopedWorkerTaskResponse {
@@ -77,8 +78,8 @@ function buildDynamicSchemaFields(schema: ScopedWorkerTaskResponse['task']['acce
   if (!props || Object.keys(props).length === 0) {
     return `
       <label class="field">
-        Work Output (JSON)
-        <textarea id="f-raw-json" class="mono" style="font-size:12px;">{"summary": "Completed scoped work cleanly."}</textarea>
+        Work Summary (JSON)
+        <textarea id="f-raw-json" class="mono" style="font-size:12px;">{"summary": "Completed work cleanly."}</textarea>
       </label>
     `;
   }
@@ -88,16 +89,14 @@ function buildDynamicSchemaFields(schema: ScopedWorkerTaskResponse['task']['acce
   return Object.entries(props)
     .map(([key, prop]) => {
       const reqMark = requiredSet.has(key) ? ' *' : '';
-      const label = key
-        .replace(/([A-Z])/g, ' $1')
-        .replace(/^./, (c) => c.toUpperCase());
+      const label = key.replace(/([A-Z])/g, ' $1').replace(/^./, (c) => c.toUpperCase());
 
       if (prop.const !== undefined) {
         if (typeof prop.const === 'boolean') {
           return `
             <label class="check-pill">
               <input data-sf="${escapeHtml(key)}" data-st="boolean" type="checkbox" ${prop.const ? 'checked' : ''} />
-              ${escapeHtml(label)}${reqMark} (must be ${String(prop.const)})
+              ${escapeHtml(label)}${reqMark}
             </label>
           `;
         }
@@ -142,16 +141,16 @@ function buildDynamicSchemaFields(schema: ScopedWorkerTaskResponse['task']['acce
       }
 
       if (prop.type === 'array' && (!prop.items || prop.items.type === 'string')) {
-        const placeholder =
+        const defaultVal =
           key === 'partsInstalled'
             ? '1/2-inch Brass Tee, Type L Copper Coupling'
-            : 'Comma-separated items';
-        const defaultVal =
-          key === 'partsInstalled' ? '1/2-inch Brass Tee, Type L Copper Coupling' : '';
+            : key === 'recommendedParts'
+              ? '1/2-inch Brass Tee, Copper Coupling'
+              : '';
         return `
           <label class="field">
             ${escapeHtml(label)} (comma-separated)${reqMark}
-            <input data-sf="${escapeHtml(key)}" data-st="string-array" type="text" value="${escapeHtml(defaultVal)}" placeholder="${escapeHtml(placeholder)}" />
+            <input data-sf="${escapeHtml(key)}" data-st="string-array" type="text" value="${escapeHtml(defaultVal)}" placeholder="Comma-separated items" />
           </label>
         `;
       }
@@ -165,11 +164,10 @@ function buildDynamicSchemaFields(schema: ScopedWorkerTaskResponse['task']['acce
         `;
       }
 
-      // Default: string (use textarea for summaries)
       const isLong = /summary|notes|description|performed/i.test(key);
       const defaultStr =
         key === 'repairSummary'
-          ? 'Replaced ruptured 1/2-inch Type L copper supply tee under kitchen sink and verified zero leaks at 60 PSI.'
+          ? 'Replaced ruptured 1/2-inch copper supply tee under kitchen sink and verified zero leaks at 60 PSI.'
           : key === 'invoiceNumber'
             ? 'INV-PL-2026-441'
             : '';
@@ -178,7 +176,7 @@ function buildDynamicSchemaFields(schema: ScopedWorkerTaskResponse['task']['acce
         return `
           <label class="field">
             ${escapeHtml(label)}${reqMark}
-            <textarea data-sf="${escapeHtml(key)}" data-st="string" placeholder="Enter ${escapeHtml(label.toLowerCase())}...">${escapeHtml(defaultStr)}</textarea>
+            <textarea data-sf="${escapeHtml(key)}" data-st="string" placeholder="Describe the completed work...">${escapeHtml(defaultStr)}</textarea>
           </label>
         `;
       }
@@ -195,9 +193,8 @@ function buildDynamicSchemaFields(schema: ScopedWorkerTaskResponse['task']['acce
 
 function collectDynamicPayload(container: HTMLElement): Record<string, unknown> {
   const rawEl = container.querySelector<HTMLTextAreaElement>('#f-raw-json');
-  if (rawEl) {
-    return JSON.parse(rawEl.value) as Record<string, unknown>;
-  }
+  if (rawEl) return JSON.parse(rawEl.value) as Record<string, unknown>;
+
   const payload: Record<string, unknown> = {};
   container
     .querySelectorAll<HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement>('[data-sf]')
@@ -238,19 +235,18 @@ export async function renderWorkerView(
     container.innerHTML = `
       <main class="shell-narrow">
         <div class="panel">
-          <h1 style="margin:0 0 8px;font-size:22px;">1-Tap Human Worker Task Link</h1>
-          <p style="margin:0 0 18px;color:var(--ink-secondary);font-size:14px;">
-            Paste a task link token (or open a shared <span class="mono">/worker/&lt;token&gt;</span> URL)
-            to claim and submit verified proof with strictly scoped context only.
+          <h1 style="margin:0 0 6px;font-size:22px;">Open a Job Link</h1>
+          <p style="margin:0 0 16px;color:var(--ink-secondary);font-size:14px;">
+            Paste the job link token shared with you to view the job details and submit proof.
           </p>
           <div class="form-grid">
             <label class="field">
-              Worker Link Token
+              Job Link Token
               <input id="input-worker-token" type="text" placeholder="lid_wlnk_..." />
             </label>
             <div style="display:flex;gap:8px;flex-wrap:wrap;">
-              <button id="btn-open-token" class="btn btn-primary" type="button">Open Task Link</button>
-              <button id="btn-seed-from-worker" class="btn" type="button">Launch Burst Pipe Demo</button>
+              <button id="btn-open-token" class="btn btn-primary" type="button">Open Job</button>
+              <button id="btn-seed-from-worker" class="btn" type="button">Try Live Demo</button>
             </div>
           </div>
         </div>
@@ -260,9 +256,7 @@ export async function renderWorkerView(
       const val = (container.querySelector('#input-worker-token') as HTMLInputElement).value.trim();
       if (val) callbacks.onSetWorkerToken(val);
     });
-    container.querySelector('#btn-seed-from-worker')?.addEventListener('click', () => {
-      void callbacks.onSeedDemo();
-    });
+    container.querySelector('#btn-seed-from-worker')?.addEventListener('click', () => void callbacks.onSeedDemo());
     return;
   }
 
@@ -294,51 +288,47 @@ export async function renderWorkerView(
       <main class="shell-narrow">
         <div class="page-header">
           <div>
-            <div class="mono" style="font-size:12px;color:var(--ink-muted);">
-              1-TAP WORKER LINK &middot; SCOPED CONTEXT ONLY
-            </div>
-            <h1>${escapeHtml(task.title)}</h1>
+            <span class="badge ${task.status === 'OPEN' ? 'badge-open' : task.status === 'COMPLETED' ? 'badge-completed' : 'badge-awaiting'}">
+              ${escapeHtml(friendlyStatus(task.status))}
+            </span>
+            <h1 style="margin-top:8px;">${escapeHtml(task.title)}</h1>
             <p>${escapeHtml(task.description)}</p>
           </div>
-          <button id="btn-worker-back" class="btn btn-sm" type="button">Principal Console</button>
+          <button id="btn-worker-back" class="btn btn-sm" type="button">&larr; Back to My Jobs</button>
         </div>
 
         <div id="worker-feedback"></div>
 
         <section class="panel">
-          <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;margin-bottom:14px;">
+          <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;margin-bottom:16px;">
             <div>
-              <div style="font-size:12px;color:var(--ink-muted);text-transform:uppercase;font-weight:600;">Escrowed Payout</div>
-              <div class="mono" style="font-size:24px;font-weight:700;">
+              <div style="font-size:12px;color:var(--ink-muted);font-weight:600;">Guaranteed Escrow Pay</div>
+              <div class="mono" style="font-size:26px;font-weight:700;color:var(--accent-emerald);">
                 ${formatCents(task.payoutMinor, task.currency)}
               </div>
               ${
                 task.acceptance.holdback
-                  ? `<div style="font-size:12px;color:var(--ink-secondary);">${100 - task.acceptance.holdback.bps / 100}% on approval &middot; ${task.acceptance.holdback.bps / 100}% warranty holdback</div>`
+                  ? `<div style="font-size:12px;color:var(--ink-secondary);">${100 - task.acceptance.holdback.bps / 100}% on approval &middot; ${task.acceptance.holdback.bps / 100}% warranty hold</div>`
                   : ''
               }
             </div>
-            <div style="text-align:right;">
-              <span class="badge ${task.status === 'OPEN' ? 'badge-open' : task.status === 'COMPLETED' ? 'badge-completed' : 'badge-awaiting'}">
-                ${escapeHtml(task.status)}
-              </span>
-              <div class="mono" style="font-size:11px;color:var(--ink-muted);margin-top:4px;">
-                Org TTL: ${escapeHtml(formatTimeRemaining(task.expiresAt))}
-              </div>
+            <div style="text-align:right;font-size:12px;color:var(--ink-muted);">
+              <div>For: <strong>${task.participantKind === 'AI_AGENT' ? 'AI Agent' : 'Human Worker'}</strong></div>
+              <div>Expires in <span class="mono">${escapeHtml(formatTimeRemaining(task.expiresAt))}</span></div>
             </div>
           </div>
 
-          <div style="margin-bottom:14px;">
-            <div style="font-size:12px;font-weight:700;margin-bottom:6px;">Scoped Job Input</div>
-            <pre class="code-block">${escapeHtml(JSON.stringify(task.scopedInput, null, 2))}</pre>
+          <div style="margin-bottom:12px;">
+            <div style="font-size:12.5px;font-weight:700;margin-bottom:6px;">Job Details</div>
+            ${renderKeyValuesHtml(task.scopedInput)}
           </div>
 
           ${
             task.upstreamArtifacts.length > 0
               ? `
-            <div class="quarantine-box">
-              <div class="quarantine-banner">Exported Upstream Artifacts (Untrusted Data Only)</div>
-              <pre class="code-block">${escapeHtml(JSON.stringify(task.upstreamArtifacts, null, 2))}</pre>
+            <div style="margin-top:12px;">
+              <div style="font-size:12.5px;font-weight:700;margin-bottom:6px;">Notes from Earlier Steps (Read-Only Data)</div>
+              ${task.upstreamArtifacts.map((a) => renderKeyValuesHtml(a.data)).join('<div style="height:8px;"></div>')}
             </div>
           `
               : ''
@@ -349,44 +339,40 @@ export async function renderWorkerView(
           task.status === 'OPEN'
             ? `
           <section class="panel">
-            <h2 class="panel-title" style="margin-bottom:6px;">Step 1 &mdash; 1-Tap Claim Task</h2>
+            <h2 class="panel-title" style="margin-bottom:4px;">Accept This Job</h2>
             <p class="panel-sub" style="margin-bottom:14px;">
-              Requires <span class="mono">${escapeHtml(task.participantKind)}</span> with capabilities:
-              <span class="mono">${escapeHtml(task.requiredCapabilities.join(', ') || 'any')}</span>.
+              You have ${Math.round(task.claimTtlSeconds / 60)} minutes to finish after accepting.
             </p>
             <div class="form-grid">
               ${
                 matchingWorkers.length > 0
                   ? `
                 <label class="field">
-                  Select Registered Verified Worker
+                  Working as
                   <select id="worker-participant-select">
                     ${matchingWorkers
                       .map(
                         (w) =>
-                          `<option value="${escapeHtml(w.id)}" ${w.id === defaultParticipantId ? 'selected' : ''}>${escapeHtml(w.name)} (${escapeHtml(w.id)})</option>`,
+                          `<option value="${escapeHtml(w.id)}" ${w.id === defaultParticipantId ? 'selected' : ''}>${escapeHtml(w.name)}</option>`,
                       )
                       .join('')}
                   </select>
                 </label>
-                <button id="btn-claim-task" class="btn btn-primary" type="button">
-                  1-Tap Claim Job (TTL ${Math.round(task.claimTtlSeconds / 60)} min)
+                <button id="btn-claim-task" class="btn btn-lg btn-primary" type="button">
+                  Accept Job
                 </button>
               `
                   : `
-                <div class="alert alert-info" style="margin-bottom:0;">
-                  Quick-register as a verified ${escapeHtml(task.participantKind)} with required capabilities to claim this task in 1 tap:
-                </div>
                 <label class="field">
-                  ${task.participantKind === 'AI_AGENT' ? 'AI Agent Name' : 'Your Full Name &amp; License #'}
+                  ${task.participantKind === 'AI_AGENT' ? 'AI Agent Name' : 'Your Name'}
                   <input id="quick-worker-name" type="text" placeholder="${
                     task.participantKind === 'AI_AGENT'
                       ? 'e.g. PipeSense Diagnostic AI'
-                      : 'e.g. Marco Rossi (License #PL-90412)'
+                      : 'e.g. Marco Rossi'
                   }" />
                 </label>
-                <button id="btn-quick-register-claim" class="btn btn-primary" type="button">
-                  Register &amp; Claim Job (TTL ${Math.round(task.claimTtlSeconds / 60)} min)
+                <button id="btn-quick-register-claim" class="btn btn-lg btn-primary" type="button">
+                  Accept Job
                 </button>
               `
               }
@@ -402,13 +388,12 @@ export async function renderWorkerView(
           <section class="panel">
             <div class="panel-header">
               <div>
-                <h2 class="panel-title">Step 2 &mdash; Submit Work &amp; Deterministic Proof</h2>
+                <h2 class="panel-title">Submit Your Proof</h2>
                 <p class="panel-sub">
-                  Claim <span class="mono">${escapeHtml(task.activeClaim?.id ?? '')}</span> &middot;
-                  Remaining TTL: <strong class="mono">${escapeHtml(formatTimeRemaining(task.activeClaim?.expiresAt ?? task.expiresAt))}</strong>
+                  Time remaining: <strong class="mono">${escapeHtml(formatTimeRemaining(task.activeClaim?.expiresAt ?? task.expiresAt))}</strong>
                 </p>
               </div>
-              <button id="btn-release-claim" class="btn btn-sm" type="button">Release Claim</button>
+              <button id="btn-release-claim" class="btn btn-sm btn-ghost" type="button">Cancel Claim</button>
             </div>
 
             <form id="worker-submit-form" class="form-grid">
@@ -419,58 +404,63 @@ export async function renderWorkerView(
                   ? `
                 <div style="border-top:1px solid var(--border-hairline);padding-top:14px;display:grid;gap:12px;">
                   <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
-                    <strong style="font-size:13px;">On-Site Geo, Photo SHA-256 &amp; OTP Verification</strong>
+                    <strong style="font-size:13.5px;">On-Site Verification</strong>
                     <div style="display:flex;gap:6px;">
                       <button id="btn-use-gps" class="btn btn-sm" type="button">Use My GPS</button>
-                      <button id="btn-use-site-gps" class="btn btn-sm" type="button">Fill Target Site Coords</button>
+                      <button id="btn-use-site-gps" class="btn btn-sm" type="button">Use Job Site Coords</button>
                     </div>
                   </div>
-                  <div class="form-row-2">
+
+                  ${
+                    task.acceptance.geoOtp?.requireOtp
+                      ? `
                     <label class="field">
-                      GPS Latitude (max ${task.acceptance.geoOtp?.maxDistanceMeters}m)
-                      <input id="f-lat" type="number" step="0.000001" value="${defaultLat}" required />
+                      6-Digit Secret Code from Owner *
+                      <input id="f-otp" class="mono" type="text" placeholder="Enter the 6-digit code shown on owner's screen" style="font-size:16px;letter-spacing:0.12em;" />
                     </label>
-                    <label class="field">
-                      GPS Longitude
-                      <input id="f-lng" type="number" step="0.000001" value="${defaultLng}" required />
-                    </label>
-                  </div>
+                  `
+                      : ''
+                  }
 
                   <div class="file-drop">
                     <div>
-                      <div style="font-size:12px;font-weight:700;">Photo Proof (Hashed Locally via Web Crypto SHA-256)</div>
-                      <div id="photo-hash-meta" class="mono" style="font-size:11px;color:var(--ink-muted);">Select an image to compute real SHA-256 proof, or use digest below.</div>
+                      <div style="font-size:12.5px;font-weight:700;">Photo Proof</div>
+                      <div id="photo-hash-meta" style="font-size:11.5px;color:var(--ink-muted);">Pick a photo (hashed privately on your device) or use the default test digest.</div>
                     </div>
                     <input id="f-photo-file" type="file" accept="image/*" />
                   </div>
 
-                  <div class="form-row-2">
-                    <label class="field">
-                      Photo Proof SHA-256 Digest
-                      <input id="f-sha" class="mono" type="text" value="${escapeHtml(defaultSha)}" required />
-                    </label>
-                    ${
-                      task.acceptance.geoOtp?.requireOtp
-                        ? `
+                  <details class="sub-drawer">
+                    <summary>GPS Coordinates &amp; Photo SHA-256 Digest</summary>
+                    <div class="form-grid" style="margin-top:10px;">
+                      <div class="form-row-2">
+                        <label class="field">
+                          Latitude
+                          <input id="f-lat" type="number" step="0.000001" value="${defaultLat}" required />
+                        </label>
+                        <label class="field">
+                          Longitude
+                          <input id="f-lng" type="number" step="0.000001" value="${defaultLng}" required />
+                        </label>
+                      </div>
                       <label class="field">
-                        Homeowner On-Site OTP (6 digits)
-                        <input id="f-otp" class="mono" type="text" placeholder="Ask homeowner for 6-digit OTP" />
+                        Photo SHA-256 Hash
+                        <input id="f-sha" class="mono" type="text" value="${escapeHtml(defaultSha)}" required />
                       </label>
-                    `
-                        : ''
-                    }
-                  </div>
+                    </div>
+                  </details>
                 </div>
               `
                   : ''
               }
 
-              <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:4px;">
-                <button id="btn-submit-proof" class="btn btn-approve" type="submit">
-                  1-Tap Submit Proof
-                </button>
-                <button id="btn-simulate-attack" class="btn btn-danger" type="button">
-                  Test Blocked Injection Attack
+              <button id="btn-submit-proof" class="btn btn-lg btn-approve" type="submit">
+                Submit Proof &amp; Finish
+              </button>
+
+              <div style="text-align:center;">
+                <button id="btn-simulate-attack" class="btn btn-sm btn-ghost" style="color:var(--accent-crimson);" type="button">
+                  Security Demo: Try submitting a fake/injected request
                 </button>
               </div>
             </form>
@@ -483,8 +473,7 @@ export async function renderWorkerView(
           task.status === 'AWAITING_PRINCIPAL_APPROVAL'
             ? `
           <div class="alert alert-success">
-            <strong>Deterministic verification gates passed!</strong>
-            Your submission is queued for the Principal's 1-Tap approval in the Principal Console.
+            <strong>Proof Verified!</strong> Waiting for the owner's 1-tap approval on <strong>My Jobs</strong> to release payment.
           </div>
         `
             : ''
@@ -494,7 +483,7 @@ export async function renderWorkerView(
           task.status === 'COMPLETED'
             ? `
           <div class="alert alert-success">
-            <strong>Task Completed &amp; Settled.</strong> Payout recorded in the immutable escrow ledger.
+            <strong>Job Done &amp; Paid!</strong> Payment has been recorded in the immutable escrow ledger.
           </div>
         `
             : ''
@@ -504,22 +493,18 @@ export async function renderWorkerView(
 
     const setFeedback = (type: 'success' | 'error' | 'info', msg: string) => {
       const box = container.querySelector('#worker-feedback');
-      if (box) {
-        box.innerHTML = `<div class="alert alert-${type}">${escapeHtml(msg)}</div>`;
-      }
+      if (box) box.innerHTML = `<div class="alert alert-${type}">${escapeHtml(msg)}</div>`;
     };
 
     container.querySelector('#btn-worker-back')?.addEventListener('click', callbacks.onBackToPrincipal);
 
     container.querySelector('#btn-claim-task')?.addEventListener('click', async () => {
-      const participantId = (
-        container.querySelector('#worker-participant-select') as HTMLSelectElement
-      ).value;
+      const participantId = (container.querySelector('#worker-participant-select') as HTMLSelectElement).value;
       try {
         await apiRequest('POST', `/v1/tasks/${encodeURIComponent(task.id)}/claim`, {
           body: { participantId },
         });
-        showToast('Task claimed — TTL clock started', 'success');
+        showToast('Job accepted!', 'success');
         await renderWorkerView(container, workerToken, session, callbacks);
       } catch (err) {
         setFeedback('error', (err as Error).message);
@@ -529,7 +514,7 @@ export async function renderWorkerView(
     container.querySelector('#btn-quick-register-claim')?.addEventListener('click', async () => {
       const name = (container.querySelector('#quick-worker-name') as HTMLInputElement).value.trim();
       if (!name) {
-        setFeedback('error', 'Please enter your name to register and claim this task.');
+        setFeedback('error', 'Please enter a name to accept this job.');
         return;
       }
       try {
@@ -544,7 +529,7 @@ export async function renderWorkerView(
         await apiRequest('POST', `/v1/tasks/${encodeURIComponent(task.id)}/claim`, {
           body: { participantId: reg.participant.id },
         });
-        showToast(`Registered ${name} and claimed task!`, 'success');
+        showToast(`Job accepted as ${name}!`, 'success');
         await renderWorkerView(container, workerToken, session, callbacks);
       } catch (err) {
         setFeedback('error', (err as Error).message);
@@ -557,7 +542,7 @@ export async function renderWorkerView(
         await apiRequest('POST', `/v1/claims/${encodeURIComponent(task.activeClaim.id)}/release`, {
           body: { participantId: task.activeClaim.participantId },
         });
-        showToast('Claim released — task reopened', 'info');
+        showToast('Claim cancelled — job reopened', 'info');
         await renderWorkerView(container, workerToken, session, callbacks);
       } catch (err) {
         setFeedback('error', (err as Error).message);
@@ -566,16 +551,16 @@ export async function renderWorkerView(
 
     container.querySelector('#btn-use-gps')?.addEventListener('click', () => {
       if (!navigator.geolocation) {
-        setFeedback('error', 'Browser geolocation is not supported in this context.');
+        setFeedback('error', 'GPS is not available in this browser.');
         return;
       }
       navigator.geolocation.getCurrentPosition(
         (pos) => {
           (container.querySelector('#f-lat') as HTMLInputElement).value = pos.coords.latitude.toFixed(6);
           (container.querySelector('#f-lng') as HTMLInputElement).value = pos.coords.longitude.toFixed(6);
-          showToast('Captured live GPS coordinates', 'success');
+          showToast('Live GPS captured', 'success');
         },
-        (err) => setFeedback('error', `GPS lookup failed: ${err.message}`),
+        (err) => setFeedback('error', `GPS failed: ${err.message}`),
         { enableHighAccuracy: true, timeout: 8000 },
       );
     });
@@ -583,7 +568,7 @@ export async function renderWorkerView(
     container.querySelector('#btn-use-site-gps')?.addEventListener('click', () => {
       (container.querySelector('#f-lat') as HTMLInputElement).value = String(defaultLat);
       (container.querySelector('#f-lng') as HTMLInputElement).value = String(defaultLng);
-      showToast('Filled target site coordinates', 'info');
+      showToast('Job site coordinates filled', 'info');
     });
 
     let uploadedPhotoName = 'on-site-proof.jpg';
@@ -594,10 +579,8 @@ export async function renderWorkerView(
       const hash = await computeFileSha256(file);
       (container.querySelector('#f-sha') as HTMLInputElement).value = hash;
       const meta = container.querySelector('#photo-hash-meta');
-      if (meta) {
-        meta.textContent = `${file.name} (${Math.round(file.size / 1024)} KB) -> SHA-256 computed`;
-      }
-      showToast('Computed cryptographic SHA-256 photo proof!', 'success');
+      if (meta) meta.textContent = `${file.name} hashed cleanly (SHA-256)`;
+      showToast('Photo proof hashed!', 'success');
     });
 
     const submitPayload = async (malicious: boolean) => {
@@ -621,10 +604,7 @@ export async function renderWorkerView(
           const otpEl = container.querySelector<HTMLInputElement>('#f-otp');
           const otpCode = otpEl?.value.trim();
           proofMetadata = malicious
-            ? {
-                geo: { lat, lng, capturedAt: new Date().toISOString() },
-                photos: [],
-              }
+            ? { geo: { lat, lng, capturedAt: new Date().toISOString() }, photos: [] }
             : {
                 geo: { lat, lng, capturedAt: new Date().toISOString() },
                 ...(otpCode ? { otpCode } : {}),
@@ -651,11 +631,11 @@ export async function renderWorkerView(
         if (res.submission.status === 'REJECTED') {
           const failed = res.submission.gateResult.checks
             .filter((c) => !c.passed)
-            .map((c) => `${c.gate}: ${c.reason}`)
-            .join(' | ');
-          setFeedback('error', `BLOCKED ($0.00 released) — ${failed}`);
+            .map((c) => c.reason)
+            .join(' • ');
+          setFeedback('error', `Blocked ($0 paid) — ${failed}`);
         } else {
-          showToast(`Submission ${res.submission.status}!`, 'success');
+          showToast('Submitted cleanly!', 'success');
           await renderWorkerView(container, workerToken, session, callbacks);
         }
       } catch (err) {
@@ -675,7 +655,7 @@ export async function renderWorkerView(
     container.innerHTML = `
       <main class="shell-narrow">
         <div class="alert alert-error">${escapeHtml((err as Error).message)}</div>
-        <button id="btn-worker-back-err" class="btn" type="button">Back to Principal Console</button>
+        <button id="btn-worker-back-err" class="btn" type="button">&larr; Back to My Jobs</button>
       </main>
     `;
     container.querySelector('#btn-worker-back-err')?.addEventListener('click', callbacks.onBackToPrincipal);
