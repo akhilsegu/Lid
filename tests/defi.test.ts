@@ -8,6 +8,7 @@ import {
   formatMinorUnits,
 } from '@lid/protocol';
 import { createLidApp, verifyBaseMainnetUsdcTransfer } from '@lid/api';
+import { privateKeyToAccount } from 'viem/accounts';
 
 const WORKER_WALLET = '0x1111111111111111111111111111111111111111';
 const PRINCIPAL_WALLET = '0x2222222222222222222222222222222222222222';
@@ -253,6 +254,94 @@ describe('DeFi — Base Mainnet USDC Escrow & On-Chain Settlement Verification',
       pri.authToken,
     );
     expect(replay.status).toBe(409);
+
+    db.close();
+  });
+
+  it('authenticates passwordless Wallet Sign-In (= Principal Account) via real ECDSA personal_sign with single-use anti-replay', async () => {
+    const { app, db } = createLidApp({ dbPath: ':memory:' });
+
+    // Real deterministic test EVM accounts (never used on mainnet)
+    const userWallet = privateKeyToAccount(
+      '0xac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80',
+    );
+    const attackerWallet = privateKeyToAccount(
+      '0x59c6995e998f97a5a0044966f0945389dc9e86dae88c7a8412f4603b6b78690d',
+    );
+
+    const post = async (path: string, body: unknown, token?: string) => {
+      const headers: Record<string, string> = { 'content-type': 'application/json' };
+      if (token) headers['x-principal-token'] = token;
+      const res = await app.fetch(
+        new Request(`http://lid.test${path}`, {
+          method: 'POST',
+          headers,
+          body: JSON.stringify(body),
+        }),
+      );
+      return { status: res.status, data: (await res.json()) as any };
+    };
+
+    // 1. First-time Wallet Sign-In creates deterministic pri_w_<wallet> Principal
+    const ch1 = await post('/v1/principals/wallet-auth/nonce', {
+      walletAddress: userWallet.address,
+      domain: 'lid-v01.onrender.com',
+    });
+    expect(ch1.status).toBe(201);
+    expect(ch1.data.message).toContain(ch1.data.nonce);
+
+    const sig1 = await userWallet.signMessage({ message: ch1.data.message });
+    const login1 = await post('/v1/principals/wallet-auth/verify', {
+      walletAddress: userWallet.address,
+      nonce: ch1.data.nonce,
+      signature: sig1,
+    });
+    expect(login1.status).toBe(200);
+    expect(login1.data.isNewAccount).toBe(true);
+    expect(login1.data.principal.id).toBe(`pri_w_${userWallet.address.toLowerCase().slice(2)}`);
+    expect(login1.data.principal.currency).toBe('USDC');
+    expect(login1.data.authToken).toMatch(/^lid_ptok_/);
+
+    // 2. Strict anti-replay: reusing the exact same nonce + signature MUST FAIL (403)
+    const replayAttempt = await post('/v1/principals/wallet-auth/verify', {
+      walletAddress: userWallet.address,
+      nonce: ch1.data.nonce,
+      signature: sig1,
+    });
+    expect(replayAttempt.status).toBe(403);
+
+    // 3. Forged signature (signed by attackerWallet claiming to be userWallet) MUST FAIL (403)
+    const ch2 = await post('/v1/principals/wallet-auth/nonce', {
+      walletAddress: userWallet.address,
+    });
+    const forgedSig = await attackerWallet.signMessage({ message: ch2.data.message });
+    const forgedAttempt = await post('/v1/principals/wallet-auth/verify', {
+      walletAddress: userWallet.address,
+      nonce: ch2.data.nonce,
+      signature: forgedSig,
+    });
+    expect(forgedAttempt.status).toBe(403);
+
+    // 4. Returning login with the same wallet reuses the exact same Principal account
+    const ch3 = await post('/v1/principals/wallet-auth/nonce', {});
+    const sig3 = await userWallet.signMessage({ message: ch3.data.message });
+    const login2 = await post('/v1/principals/wallet-auth/verify', {
+      walletAddress: userWallet.address,
+      nonce: ch3.data.nonce,
+      signature: sig3,
+    });
+    expect(login2.status).toBe(200);
+    expect(login2.data.isNewAccount).toBe(false);
+    expect(login2.data.principal.id).toBe(login1.data.principal.id);
+
+    // Verified token works on authenticated Principal routes
+    const verifyRes = await post(
+      `/v1/principals/${login2.data.principal.id}/verify`,
+      {},
+      login2.data.authToken,
+    );
+    expect(verifyRes.status).toBe(200);
+    expect(verifyRes.data.verified).toBe(true);
 
     db.close();
   });

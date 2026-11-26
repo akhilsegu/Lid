@@ -50,14 +50,17 @@ import {
 } from './gates.js';
 import {
   verifyBaseMainnetUsdcTransfer,
+  verifyWalletAuthSignature,
   type BaseUsdcVerifierFn,
   type VerifiedBaseUsdcTransfer,
+  type WalletSignatureVerifierFn,
 } from './defi.js';
 
 export interface LidServiceOptions {
   db: LidDatabase;
   now?: () => Date;
   verifyUsdcTransfer?: BaseUsdcVerifierFn;
+  verifyWalletSignature?: WalletSignatureVerifierFn;
 }
 
 export interface PrincipalRecord {
@@ -129,15 +132,29 @@ function generateWorkerLinkToken(): string {
   return `lid_wlnk_${randomBytes(16).toString('hex')}`;
 }
 
+interface WalletAuthChallengeRecord {
+  nonce: string;
+  walletAddress: string | null;
+  message: string;
+  issuedAt: string;
+  expiresAtMs: number;
+}
+
+const WALLET_CHALLENGE_TTL_MS = 5 * 60 * 1000; // 5 minutes
+const DEFAULT_WALLET_PRINCIPAL_CAP_MINOR = 100_000; // $1,000.00 default editable cap
+
 export class LidService {
   public readonly db: LidDatabase;
   private readonly nowFn: () => Date;
   private readonly verifyUsdcTransfer: BaseUsdcVerifierFn;
+  private readonly verifyWalletSignature: WalletSignatureVerifierFn;
+  private readonly walletAuthNonces = new Map<string, WalletAuthChallengeRecord>();
 
   constructor(options: LidServiceOptions) {
     this.db = options.db;
     this.nowFn = options.now ?? (() => new Date());
     this.verifyUsdcTransfer = options.verifyUsdcTransfer ?? verifyBaseMainnetUsdcTransfer;
+    this.verifyWalletSignature = options.verifyWalletSignature ?? verifyWalletAuthSignature;
   }
 
   public now(): Date {
@@ -206,6 +223,268 @@ export class LidService {
       principal,
       authToken,
       budgetSummary: getPrincipalBudgetSummary(this.db, id),
+    };
+  }
+
+  private pruneExpiredWalletChallenges(nowMs: number): void {
+    for (const [k, v] of this.walletAuthNonces.entries()) {
+      if (v.expiresAtMs <= nowMs) {
+        this.walletAuthNonces.delete(k);
+      }
+    }
+  }
+
+  /**
+   * Issues a short-lived, single-use SIWE challenge message for passwordless
+   * Wallet Sign-In (= Principal Account).
+   */
+  public createWalletAuthChallenge(input: {
+    walletAddress?: string;
+    domain?: string;
+  } = {}): {
+    nonce: string;
+    message: string;
+    issuedAt: string;
+    expiresAt: string;
+  } {
+    const nowDate = this.now();
+    const nowMs = nowDate.getTime();
+    this.pruneExpiredWalletChallenges(nowMs);
+
+    let normalizedAddress: string | null = null;
+    if (input.walletAddress !== undefined && input.walletAddress.trim() !== '') {
+      const addr = input.walletAddress.trim();
+      if (!/^0x[a-fA-F0-9]{40}$/.test(addr)) {
+        throw new LidError('VALIDATION_ERROR', 'Invalid EVM wallet address format (0x + 40 hex chars)', 400);
+      }
+      normalizedAddress = addr.toLowerCase();
+    }
+
+    const nonce = randomBytes(16).toString('hex');
+    const issuedAt = nowDate.toISOString();
+    const expiresAtMs = nowMs + WALLET_CHALLENGE_TTL_MS;
+    const expiresAt = new Date(expiresAtMs).toISOString();
+    const domain = (input.domain ?? 'lid-v01.onrender.com').replace(/[\r\n]/g, '').slice(0, 120);
+
+    const lines = [
+      'Sign in to LID v0.1 Protocol',
+      '',
+      `Domain: ${domain}`,
+      ...(normalizedAddress ? [`Wallet: ${normalizedAddress}`] : []),
+      'Network: Base Mainnet (Chain ID 8453)',
+      `Nonce: ${nonce}`,
+      `Issued At: ${issuedAt}`,
+      '',
+      'This signature is free (no gas) and logs you into your LID account.',
+    ];
+    const message = lines.join('\n');
+
+    this.walletAuthNonces.set(nonce, {
+      nonce,
+      walletAddress: normalizedAddress,
+      message,
+      issuedAt,
+      expiresAtMs,
+    });
+
+    return { nonce, message, issuedAt, expiresAt };
+  }
+
+  /**
+   * Cryptographically verifies the user's wallet signature against a single-use
+   * server nonce and automatically creates or logs into their Principal account
+   * deterministically bound to that 0x wallet address.
+   */
+  public async authenticateWithWalletSignature(rawInput: unknown): Promise<{
+    principal: PrincipalRecord;
+    authToken: string;
+    walletAddress: string;
+    isNewAccount: boolean;
+    budgetSummary: PrincipalBudgetSummary;
+    organizations: ReturnType<LidService['listOrgs']>;
+  }> {
+    const body = (rawInput && typeof rawInput === 'object' ? rawInput : {}) as Record<
+      string,
+      unknown
+    >;
+    const walletAddress = typeof body.walletAddress === 'string' ? body.walletAddress.trim() : '';
+    const nonce = typeof body.nonce === 'string' ? body.nonce.trim() : '';
+    const signature = typeof body.signature === 'string' ? body.signature.trim() : '';
+    const defaultCapRaw = body.defaultBudgetCapMinor;
+
+    if (!/^0x[a-fA-F0-9]{40}$/.test(walletAddress)) {
+      throw new LidError('VALIDATION_ERROR', 'Valid 0x wallet address is required', 400);
+    }
+    if (!nonce || nonce.length < 16) {
+      throw new LidError('VALIDATION_ERROR', 'Valid sign-in nonce is required', 400);
+    }
+    if (!/^0x[a-fA-F0-9]+$/.test(signature) || signature.length < 130) {
+      throw new LidError('VALIDATION_ERROR', 'Valid hex wallet signature is required', 400);
+    }
+
+    const nowDate = this.now();
+    const nowMs = nowDate.getTime();
+    const nowIso = nowDate.toISOString();
+    this.pruneExpiredWalletChallenges(nowMs);
+
+    const challenge = this.walletAuthNonces.get(nonce);
+    if (!challenge || challenge.expiresAtMs <= nowMs) {
+      appendAuditEvent(this.db, {
+        actorType: 'UNAUTHORIZED_CALLER',
+        actorId: walletAddress.toLowerCase(),
+        eventType: 'WALLET_AUTH_NONCE_INVALID',
+        severity: 'SECURITY_ALERT',
+        details: { walletAddress: walletAddress.toLowerCase() },
+        nowIso,
+      });
+      throw new LidError(
+        'FORBIDDEN',
+        'Sign-in challenge expired or already used. Please connect your wallet again.',
+        403,
+      );
+    }
+
+    // Strict single-use anti-replay: burn nonce immediately before signature check
+    this.walletAuthNonces.delete(nonce);
+
+    const normalizedAddr = walletAddress.toLowerCase();
+    if (challenge.walletAddress && challenge.walletAddress !== normalizedAddr) {
+      appendAuditEvent(this.db, {
+        actorType: 'UNAUTHORIZED_CALLER',
+        actorId: normalizedAddr,
+        eventType: 'WALLET_AUTH_ADDRESS_MISMATCH',
+        severity: 'SECURITY_ALERT',
+        details: { expected: challenge.walletAddress, actual: normalizedAddr },
+        nowIso,
+      });
+      throw new LidError('FORBIDDEN', 'Wallet address does not match sign-in challenge.', 403);
+    }
+
+    const verified = await this.verifyWalletSignature({
+      address: walletAddress,
+      message: challenge.message,
+      signature,
+    });
+
+    if (!verified) {
+      appendAuditEvent(this.db, {
+        actorType: 'UNAUTHORIZED_CALLER',
+        actorId: normalizedAddr,
+        eventType: 'WALLET_AUTH_SIGNATURE_INVALID',
+        severity: 'SECURITY_ALERT',
+        details: { walletAddress: normalizedAddr },
+        nowIso,
+      });
+      throw new LidError(
+        'FORBIDDEN',
+        'Invalid wallet signature. Cryptographic ownership verification failed.',
+        403,
+      );
+    }
+
+    // Deterministic Principal ID bound 1:1 to this 0x wallet address (fits canonical 9-table schema)
+    const principalId = `pri_w_${normalizedAddr.slice(2)}`;
+    const authToken = generatePrincipalToken();
+    const authTokenHash = hashPrincipalToken(authToken);
+    const defaultBudgetCapMinor =
+      typeof defaultCapRaw === 'number' && Number.isSafeInteger(defaultCapRaw) && defaultCapRaw > 0
+        ? defaultCapRaw
+        : DEFAULT_WALLET_PRINCIPAL_CAP_MINOR;
+    const displayName = `Wallet ${walletAddress.slice(0, 6)}…${walletAddress.slice(-4)}`;
+
+    let isNewAccount = false;
+    let principal!: PrincipalRecord;
+
+    this.db.transaction(() => {
+      const existing = this.db.sqlite
+        .prepare(
+          `SELECT id, name, budget_cap_minor, currency, created_at, updated_at
+           FROM principals WHERE id = ?`,
+        )
+        .get(principalId) as
+        | {
+            id: string;
+            name: string;
+            budget_cap_minor: number;
+            currency: string;
+            created_at: string;
+            updated_at: string;
+          }
+        | undefined;
+
+      if (existing) {
+        this.db.sqlite
+          .prepare(`UPDATE principals SET auth_token_hash = ?, updated_at = ? WHERE id = ?`)
+          .run(authTokenHash, nowIso, principalId);
+
+        principal = {
+          id: existing.id,
+          name: existing.name,
+          budgetCapMinor: Number(existing.budget_cap_minor),
+          currency: existing.currency,
+          createdAt: existing.created_at,
+          updatedAt: nowIso,
+        };
+      } else {
+        isNewAccount = true;
+        this.db.sqlite
+          .prepare(
+            `INSERT INTO principals (id, name, budget_cap_minor, currency, auth_token_hash, created_at, updated_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?)`,
+          )
+          .run(
+            principalId,
+            displayName,
+            defaultBudgetCapMinor,
+            'USDC',
+            authTokenHash,
+            nowIso,
+            nowIso,
+          );
+
+        appendAuditEvent(this.db, {
+          actorType: 'PRINCIPAL',
+          actorId: principalId,
+          eventType: 'PRINCIPAL_CREATED',
+          details: {
+            authMode: 'WALLET_SIGNATURE',
+            walletAddress: normalizedAddr,
+            budgetCapMinor: defaultBudgetCapMinor,
+            currency: 'USDC',
+          },
+          nowIso,
+        });
+
+        principal = {
+          id: principalId,
+          name: displayName,
+          budgetCapMinor: defaultBudgetCapMinor,
+          currency: 'USDC',
+          createdAt: nowIso,
+          updatedAt: nowIso,
+        };
+      }
+
+      appendAuditEvent(this.db, {
+        actorType: 'PRINCIPAL',
+        actorId: principalId,
+        eventType: 'WALLET_PRINCIPAL_LOGIN',
+        details: {
+          walletAddress: normalizedAddr,
+          isNewAccount,
+          nonce,
+        },
+        nowIso,
+      });
+    });
+
+    return {
+      principal,
+      authToken,
+      walletAddress,
+      isNewAccount,
+      budgetSummary: getPrincipalBudgetSummary(this.db, principalId),
+      organizations: this.listOrgs({ principalId }),
     };
   }
 

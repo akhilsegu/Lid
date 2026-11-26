@@ -130,21 +130,39 @@ async function render(): Promise<void> {
   root.querySelector('#tab-create')?.addEventListener('click', () => navigate('#create'));
   root.querySelector('#tab-tasks')?.addEventListener('click', () => navigate('#tasks'));
   root.querySelector('#btn-top-seed')?.addEventListener('click', () => void seedDemo());
-  root.querySelector('#btn-connect-wallet')?.addEventListener('click', async () => {
+  const handleConnectWallet = async () => {
     const before = getConnectedWallet();
     const after = await openWalletPickerModal(() => {
       void render();
     });
     if (!before && after) {
+      if (after.principalSession) {
+        setSession({
+          principalId: after.principalSession.principalId,
+          principalAuthToken: after.principalSession.principalAuthToken,
+          principalName: after.principalSession.principalName,
+          walletAddress: after.principalSession.walletAddress,
+          activeOrgId: after.principalSession.activeOrgId,
+        });
+      }
       showToast(
-        `Signed in with ${after.walletName} (${shortAddress(after.address)} · ${after.usdcBalanceFormatted})`,
+        after.principalSession?.isNewAccount
+          ? `Account ready for ${shortAddress(after.address)} (${after.usdcBalanceFormatted})`
+          : `Signed in as ${shortAddress(after.address)} (${after.usdcBalanceFormatted})`,
         'success',
       );
       await render();
     } else if (before && !after) {
+      if (session?.walletAddress || session?.principalId.startsWith('pri_w_')) {
+        setSession(null);
+      }
       showToast('Wallet disconnected.', 'info');
       await render();
     }
+  };
+
+  root.querySelector('#btn-connect-wallet')?.addEventListener('click', () => {
+    void handleConnectWallet();
   });
 
   const outlet = root.querySelector<HTMLElement>('#view-outlet')!;
@@ -168,6 +186,7 @@ async function render(): Promise<void> {
   } else {
     await renderPrincipalView(outlet, session, {
       onSetSession: setSession,
+      onConnectWallet: handleConnectWallet,
       onSeedDemo: seedDemo,
       onOpenWorkerLink: (token) => navigate(`#worker/${encodeURIComponent(token)}`),
       onNavigateCreateOrg: () => navigate('#create'),

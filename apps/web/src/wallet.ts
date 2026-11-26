@@ -61,6 +61,15 @@ export interface DiscoveredWallet {
   provider: Eip1193Provider;
 }
 
+export interface WalletPrincipalSession {
+  principalId: string;
+  principalAuthToken: string;
+  principalName: string;
+  walletAddress: string;
+  activeOrgId?: string;
+  isNewAccount: boolean;
+}
+
 export interface ConnectedWallet {
   address: string;
   chainIdHex: string;
@@ -68,6 +77,7 @@ export interface ConnectedWallet {
   walletName: string;
   signature: string;
   signedAt: string;
+  principalSession?: WalletPrincipalSession;
 }
 
 interface CatalogWalletItem {
@@ -284,28 +294,64 @@ function listExtraDetectedWallets(): DiscoveredWallet[] {
   return extras;
 }
 
-function randomNonceHex(): string {
-  const bytes = new Uint8Array(8);
-  crypto.getRandomValues(bytes);
-  return Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+async function requestServerWalletChallenge(walletAddress?: string): Promise<{
+  nonce: string;
+  message: string;
+  issuedAt: string;
+}> {
+  const res = await fetch('/v1/principals/wallet-auth/nonce', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({
+      ...(walletAddress ? { walletAddress } : {}),
+      domain: typeof window !== 'undefined' ? window.location.host : 'lid-v01.onrender.com',
+    }),
+  });
+  const data = (await res.json()) as {
+    nonce?: string;
+    message?: string;
+    issuedAt?: string;
+    error?: { message?: string };
+  };
+  if (!res.ok || !data.nonce || !data.message) {
+    throw new Error(data.error?.message || 'Failed to obtain sign-in challenge from server.');
+  }
+  return {
+    nonce: data.nonce,
+    message: data.message,
+    issuedAt: data.issuedAt ?? new Date().toISOString(),
+  };
 }
 
-function buildSignInMessage(address?: string): { message: string; issuedAt: string } {
-  const issuedAt = new Date().toISOString();
-  const domain = typeof window !== 'undefined' ? window.location.host : 'lid-v01.onrender.com';
-  const nonce = randomNonceHex();
-  const lines = [
-    'Sign in to LID v0.1 Protocol',
-    '',
-    `Domain: ${domain}`,
-    ...(address ? [`Wallet: ${address}`] : []),
-    'Network: Base Mainnet (Chain ID 8453)',
-    `Nonce: ${nonce}`,
-    `Issued At: ${issuedAt}`,
-    '',
-    'This signature is free (no gas) and only verifies wallet ownership.',
-  ];
-  return { message: lines.join('\n'), issuedAt };
+async function verifyWalletLoginWithServer(params: {
+  walletAddress: string;
+  nonce: string;
+  signature: string;
+}): Promise<WalletPrincipalSession> {
+  const res = await fetch('/v1/principals/wallet-auth/verify', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(params),
+  });
+  const data = (await res.json()) as {
+    principal?: { id: string; name: string };
+    authToken?: string;
+    walletAddress?: string;
+    isNewAccount?: boolean;
+    organizations?: Array<{ id: string }>;
+    error?: { message?: string };
+  };
+  if (!res.ok || !data.principal || !data.authToken) {
+    throw new Error(data.error?.message || 'Server could not verify wallet sign-in signature.');
+  }
+  return {
+    principalId: data.principal.id,
+    principalAuthToken: data.authToken,
+    principalName: data.principal.name,
+    walletAddress: data.walletAddress ?? params.walletAddress,
+    activeOrgId: data.organizations?.[0]?.id,
+    isNewAccount: Boolean(data.isNewAccount),
+  };
 }
 
 function utf8ToHex(str: string): string {
@@ -349,16 +395,21 @@ async function resolveWalletConnectProjectId(): Promise<string | null> {
   return null;
 }
 
-async function signOwnershipMessage(
+async function signAndAuthenticateWallet(
   provider: Eip1193Provider,
   address: string,
-): Promise<{ signature: string; issuedAt: string }> {
-  const { message, issuedAt } = buildSignInMessage(address);
+  walletName: string,
+  onStatus?: (msg: string) => void,
+): Promise<{ signature: string; issuedAt: string; principalSession: WalletPrincipalSession }> {
+  onStatus?.(`Preparing secure sign-in challenge…`);
+  const challenge = await requestServerWalletChallenge(address);
+
+  onStatus?.(`Tap "Sign" in ${walletName} to log in (free, no gas)…`);
   let signature = '';
   try {
     signature = (await provider.request({
       method: 'personal_sign',
-      params: [utf8ToHex(message), address],
+      params: [utf8ToHex(challenge.message), address],
     })) as string;
   } catch (err) {
     const code = (err as { code?: number })?.code;
@@ -367,18 +418,26 @@ async function signOwnershipMessage(
     }
     signature = (await provider.request({
       method: 'personal_sign',
-      params: [message, address],
+      params: [challenge.message, address],
     })) as string;
   }
   if (!signature || typeof signature !== 'string') {
     throw new Error('Wallet did not return a valid ownership signature.');
   }
-  return { signature, issuedAt };
+
+  onStatus?.('Verifying cryptographic signature & loading your account…');
+  const principalSession = await verifyWalletLoginWithServer({
+    walletAddress: address,
+    nonce: challenge.nonce,
+    signature,
+  });
+
+  return { signature, issuedAt: challenge.issuedAt, principalSession };
 }
 
 /**
  * Opens the EXACT open-source @reown/appkit modal (used by Hyperliquid) with
- * the searchable 400+ All Wallets grid, then requests a gas-free ownership signature.
+ * the searchable 400+ All Wallets grid, then signs & logs into your wallet Principal account.
  */
 async function connectViaReownAppKit(
   projectId: string,
@@ -391,8 +450,12 @@ async function connectViaReownAppKit(
 
   await ensureBaseMainnet(connected.provider).catch(() => {});
 
-  onStatus?.(`Tap "Sign" in ${connected.walletName} to verify wallet ownership (free, no gas)…`);
-  const { signature, issuedAt } = await signOwnershipMessage(connected.provider, connected.address);
+  const { signature, issuedAt, principalSession } = await signAndAuthenticateWallet(
+    connected.provider,
+    connected.address,
+    connected.walletName,
+    onStatus,
+  );
 
   const usdcBalanceFormatted = await fetchBaseUsdcBalance(
     connected.provider,
@@ -408,6 +471,7 @@ async function connectViaReownAppKit(
     walletName: connected.walletName,
     signature,
     signedAt: issuedAt,
+    principalSession,
   };
   return cachedWallet;
 }
@@ -417,8 +481,10 @@ async function connectMetaMaskSdk(
   onStatus: (msg: string) => void,
 ): Promise<ConnectedWallet> {
   onStatus('Starting MetaMask secure pairing…');
-  const { createEVMClient } = await import('@metamask/connect-evm');
-  const { message, issuedAt } = buildSignInMessage();
+  const [{ createEVMClient }, challenge] = await Promise.all([
+    import('@metamask/connect-evm'),
+    requestServerWalletChallenge(),
+  ]);
 
   const client = await createEVMClient({
     dapp: {
@@ -449,7 +515,7 @@ async function connectMetaMaskSdk(
 
   onStatus('Approve Connect & Sign in your MetaMask app…');
   const result = await client.connectAndSign({
-    message,
+    message: challenge.message,
     chainIds: ['0x2105'],
   });
 
@@ -457,6 +523,13 @@ async function connectMetaMaskSdk(
   if (!address) {
     throw new Error('MetaMask connection was cancelled.');
   }
+
+  onStatus('Verifying MetaMask signature & loading your account…');
+  const principalSession = await verifyWalletLoginWithServer({
+    walletAddress: address,
+    nonce: challenge.nonce,
+    signature: result.signature,
+  });
 
   const provider = client.getProvider() as unknown as Eip1193Provider;
   const usdcBalanceFormatted = await fetchBaseUsdcBalance(provider, address).catch(() => '— USDC');
@@ -468,7 +541,8 @@ async function connectMetaMaskSdk(
     usdcBalanceFormatted,
     walletName: 'MetaMask',
     signature: result.signature,
-    signedAt: issuedAt,
+    signedAt: challenge.issuedAt,
+    principalSession,
   };
   return cachedWallet;
 }
@@ -559,8 +633,12 @@ export async function connectAndSignWithProvider(
 
   await ensureBaseMainnet(provider);
 
-  onStatus?.(`Step 2/2: Tap "Sign" in ${walletName} to verify wallet ownership (free, no gas)…`);
-  const { signature, issuedAt } = await signOwnershipMessage(provider, address);
+  const { signature, issuedAt, principalSession } = await signAndAuthenticateWallet(
+    provider,
+    address,
+    walletName,
+    onStatus,
+  );
 
   const usdcBalanceFormatted = await fetchBaseUsdcBalance(provider, address).catch(() => '— USDC');
   activeProvider = provider;
@@ -572,6 +650,7 @@ export async function connectAndSignWithProvider(
     walletName,
     signature,
     signedAt: issuedAt,
+    principalSession,
   };
   return cachedWallet;
 }

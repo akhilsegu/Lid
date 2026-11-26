@@ -11,7 +11,11 @@ import { createTaskRoutes } from './routes/tasks.js';
 import { createMaintenanceRoutes } from './routes/maintenance.js';
 import { registerRemoteMcpAndDiscovery } from './routes/mcp.js';
 import { registerAgentDiscoverySuite } from './routes/discovery.js';
-import { getBaseDefiConfig, type BaseUsdcVerifierFn } from './defi.js';
+import {
+  getBaseDefiConfig,
+  type BaseUsdcVerifierFn,
+  type WalletSignatureVerifierFn,
+} from './defi.js';
 
 export * from './service.js';
 export * from './gates.js';
@@ -23,6 +27,7 @@ export interface CreateLidAppOptions {
   dbPath?: string;
   now?: () => Date;
   verifyUsdcTransfer?: BaseUsdcVerifierFn;
+  verifyWalletSignature?: WalletSignatureVerifierFn;
 }
 
 export function createLidApp(options: CreateLidAppOptions = {}) {
@@ -31,6 +36,7 @@ export function createLidApp(options: CreateLidAppOptions = {}) {
     db,
     now: options.now,
     verifyUsdcTransfer: options.verifyUsdcTransfer,
+    verifyWalletSignature: options.verifyWalletSignature,
   });
 
   const app = new Hono();

@@ -4,6 +4,8 @@ import {
   BASE_MAINNET_USDC_ADDRESS,
   LidError,
 } from '@lid/protocol';
+import { createPublicClient, http, verifyMessage } from 'viem';
+import { base } from 'viem/chains';
 
 const ERC20_TRANSFER_TOPIC =
   '0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef';
@@ -30,6 +32,58 @@ export interface VerifyBaseUsdcParams {
 export type BaseUsdcVerifierFn = (
   params: VerifyBaseUsdcParams,
 ) => Promise<VerifiedBaseUsdcTransfer>;
+
+export interface VerifyWalletSignatureParams {
+  address: string;
+  message: string;
+  signature: string;
+  rpcUrl?: string;
+}
+
+export type WalletSignatureVerifierFn = (
+  params: VerifyWalletSignatureParams,
+) => Promise<boolean>;
+
+/**
+ * Cryptographically verifies an Ethereum personal_sign / SIWE signature.
+ * 1. Fast local ECDSA secp256k1 verification for standard EOA wallets (MetaMask, Rabby, Phantom, etc.).
+ * 2. Automatic Base Mainnet RPC fallback for EIP-1271 / EIP-6492 Smart Contract Wallets (e.g. Coinbase Smart Wallet).
+ */
+export async function verifyWalletAuthSignature(
+  params: VerifyWalletSignatureParams,
+): Promise<boolean> {
+  if (!/^0x[a-fA-F0-9]{40}$/.test(params.address)) return false;
+  if (!/^0x[a-fA-F0-9]+$/.test(params.signature) || params.signature.length < 130) return false;
+
+  const address = params.address as `0x${string}`;
+  const signature = params.signature as `0x${string}`;
+
+  try {
+    const eoaOk = await verifyMessage({
+      address,
+      message: params.message,
+      signature,
+    });
+    if (eoaOk) return true;
+  } catch {
+    // Fall through to EIP-1271/EIP-6492 check (e.g. Coinbase Smart Wallet signatures are longer than 65 bytes)
+  }
+
+  try {
+    const rpcUrl = params.rpcUrl ?? process.env.LID_BASE_RPC_URL ?? 'https://mainnet.base.org';
+    const client = createPublicClient({
+      chain: base,
+      transport: http(rpcUrl),
+    });
+    return await client.verifyMessage({
+      address,
+      message: params.message,
+      signature,
+    });
+  } catch {
+    return false;
+  }
+}
 
 export function getBaseDefiConfig() {
   const rpcUrl = process.env.LID_BASE_RPC_URL ?? 'https://mainnet.base.org';

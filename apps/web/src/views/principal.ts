@@ -10,7 +10,7 @@ import {
   showToast,
 } from '../api.js';
 import type { PrincipalSession } from '../state.js';
-import { sendBaseMainnetUsdc, shortAddress } from '../wallet.js';
+import { disconnectBaseWallet, sendBaseMainnetUsdc, shortAddress } from '../wallet.js';
 
 interface TrustSummary {
   trustScore: number;
@@ -164,6 +164,7 @@ export async function renderPrincipalView(
   session: PrincipalSession | null,
   callbacks: {
     onSetSession: (session: PrincipalSession | null) => void;
+    onConnectWallet: () => Promise<void>;
     onSeedDemo: () => Promise<void>;
     onOpenWorkerLink: (token: string) => void;
     onNavigateCreateOrg: () => void;
@@ -182,6 +183,9 @@ export async function renderPrincipalView(
     );
 
     const { principal, budgetSummary, organizations } = principalRes;
+    const isWalletAccount = Boolean(
+      session.walletAddress || session.principalId.startsWith('pri_w_'),
+    );
     const activeOrgId =
       session.activeOrgId && organizations.some((o) => o.id === session.activeOrgId)
         ? session.activeOrgId
@@ -223,6 +227,11 @@ export async function renderPrincipalView(
         <div class="account-bar">
           <div class="account-meta">
             <strong>${escapeHtml(principal.name)}</strong>
+            ${
+              isWalletAccount
+                ? `<span class="badge badge-open">Wallet Account &middot; Base Mainnet</span>`
+                : ''
+            }
             <span class="badge badge-completed">Budget Limit: ${formatCents(budgetSummary.budgetCapMinor, principal.currency)}</span>
             <span style="color:var(--ink-secondary);font-size:12.5px;">
               Available: <strong class="mono">${formatCents(budgetSummary.remainingCapMinor, principal.currency)}</strong>
@@ -230,14 +239,18 @@ export async function renderPrincipalView(
           </div>
           <div class="account-controls">
             <button id="btn-edit-cap" class="btn btn-sm" type="button">Edit Budget</button>
-            <button id="btn-copy-creds" class="btn btn-sm" type="button">Copy Secret Key</button>
+            ${
+              !isWalletAccount
+                ? `<button id="btn-copy-creds" class="btn btn-sm" type="button">Copy Secret Key</button>`
+                : ''
+            }
             <button id="btn-new-org" class="btn btn-sm btn-primary" type="button">+ New Job</button>
             <button id="btn-sign-out" class="btn btn-sm btn-ghost" type="button">Sign Out</button>
           </div>
         </div>
 
         ${
-          session.justCreated
+          session.justCreated && !isWalletAccount
             ? `
           <div class="alert alert-warn" style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;">
             <div>
@@ -714,6 +727,9 @@ export async function renderPrincipalView(
     container.querySelector('#btn-seed-empty-acct')?.addEventListener('click', () => void callbacks.onSeedDemo());
 
     container.querySelector('#btn-sign-out')?.addEventListener('click', () => {
+      if (isWalletAccount) {
+        disconnectBaseWallet();
+      }
       callbacks.onSetSession(null);
       showToast('Signed out', 'info');
       void callbacks.onRefresh();
@@ -957,6 +973,7 @@ function renderSimpleStartScreen(
   container: HTMLElement,
   callbacks: {
     onSetSession: (session: PrincipalSession | null) => void;
+    onConnectWallet: () => Promise<void>;
     onSeedDemo: () => Promise<void>;
     onRefresh: () => Promise<void>;
   },
@@ -967,18 +984,27 @@ function renderSimpleStartScreen(
         <section class="hero-card">
           <h1>Safe AI + Human Jobs, Paid Only on Proof.</h1>
           <p>
-            Set a hard spending cap, let AI agents and verified human workers complete each step,
-            and release payment only after automatic checks or your 1-tap approval.
+            Connect your wallet to sign in — no passwords or separate accounts needed.
+            Lock a hard spending cap, let AI agents and verified humans complete each step,
+            and release Base Mainnet USDC only after automatic checks or your 1-tap approval.
           </p>
-          <button id="btn-hero-demo" class="btn btn-lg btn-approve" type="button">
-            Try Live Demo (\$650 Burst Pipe Repair)
-          </button>
+          <div style="display:flex;justify-content:center;gap:10px;flex-wrap:wrap;">
+            <button id="btn-hero-wallet" class="btn btn-lg btn-primary" type="button">
+              Connect Wallet to Sign In
+            </button>
+            <button id="btn-hero-demo" class="btn btn-lg btn-approve" type="button">
+              Try Live Demo ($650 Sandbox)
+            </button>
+          </div>
+          <p style="margin-top:12px;margin-bottom:0;font-size:12.5px;color:var(--ink-muted);">
+            Your wallet signature IS your account &middot; Free gasless sign-in &middot; Base Mainnet USDC
+          </p>
 
           <div class="steps-strip">
             <div class="step-tile">
               <div class="step-num">1</div>
-              <strong>Lock a Hard Cap</strong>
-              <span>Set your max budget. AI agents can never overspend or move money directly.</span>
+              <strong>Sign In With Wallet</strong>
+              <span>Tap Connect &amp; Sign once. No passwords or secret keys to manage.</span>
             </div>
             <div class="step-tile">
               <div class="step-num">2</div>
@@ -988,57 +1014,62 @@ function renderSimpleStartScreen(
             <div class="step-tile">
               <div class="step-num">3</div>
               <strong>1-Tap Pay &amp; Refund</strong>
-              <span>Tap Approve to pay, rate 1–5★, and get any unused budget refunded automatically.</span>
+              <span>Approve payouts in real Base USDC, rate 1–5★, and auto-refund unused budget.</span>
             </div>
           </div>
         </section>
 
-        <section class="panel">
-          <div class="subtabs">
-            <button id="auth-tab-create" class="subtab ${authTab === 'create' ? 'active' : ''}" type="button">
-              Create Your Account
-            </button>
-            <button id="auth-tab-signin" class="subtab ${authTab === 'signin' ? 'active' : ''}" type="button">
-              Sign In
-            </button>
+        <details class="panel" style="margin-top:16px;">
+          <summary style="cursor:pointer;font-weight:600;font-size:14px;color:var(--ink-secondary);">
+            Sandbox USD Mode (Use Without a Crypto Wallet)
+          </summary>
+          <div style="margin-top:14px;">
+            <div class="subtabs">
+              <button id="auth-tab-create" class="subtab ${authTab === 'create' ? 'active' : ''}" type="button">
+                Create Sandbox Account
+              </button>
+              <button id="auth-tab-signin" class="subtab ${authTab === 'signin' ? 'active' : ''}" type="button">
+                Sign In with Key
+              </button>
+            </div>
+
+            <div id="onboarding-feedback"></div>
+
+            ${
+              authTab === 'create'
+                ? `
+              <form id="form-create-principal" class="form-grid">
+                <div class="form-row-2">
+                  <label class="field">
+                    Your Name
+                    <input id="reg-name" type="text" placeholder="e.g. Elena Vance" required />
+                  </label>
+                  <label class="field">
+                    Max Spending Limit (USD)
+                    <input id="reg-cap" type="number" min="10" step="1" value="1500" required />
+                  </label>
+                </div>
+                <button class="btn btn-primary" type="submit">Create Sandbox Account</button>
+              </form>
+            `
+                : `
+              <form id="form-signin-principal" class="form-grid">
+                <div class="form-row-2">
+                  <label class="field">
+                    Account ID
+                    <input id="login-id" type="text" placeholder="pri_..." required />
+                  </label>
+                  <label class="field">
+                    Secret Key
+                    <input id="login-token" type="password" placeholder="lid_ptok_..." required />
+                  </label>
+                </div>
+                <button class="btn btn-primary" type="submit">Sign In</button>
+              </form>
+            `
+            }
           </div>
-
-          <div id="onboarding-feedback"></div>
-
-          ${
-            authTab === 'create'
-              ? `
-            <form id="form-create-principal" class="form-grid">
-              <div class="form-row-2">
-                <label class="field">
-                  Your Name
-                  <input id="reg-name" type="text" placeholder="e.g. Elena Vance" required />
-                </label>
-                <label class="field">
-                  Max Spending Limit (USD)
-                  <input id="reg-cap" type="number" min="10" step="1" value="1500" required />
-                </label>
-              </div>
-              <button class="btn btn-primary" type="submit">Create Account</button>
-            </form>
-          `
-              : `
-            <form id="form-signin-principal" class="form-grid">
-              <div class="form-row-2">
-                <label class="field">
-                  Account ID
-                  <input id="login-id" type="text" placeholder="pri_..." required />
-                </label>
-                <label class="field">
-                  Secret Key
-                  <input id="login-token" type="password" placeholder="lid_ptok_..." required />
-                </label>
-              </div>
-              <button class="btn btn-primary" type="submit">Sign In</button>
-            </form>
-          `
-          }
-        </section>
+        </details>
       </main>
     `;
 
@@ -1047,14 +1078,21 @@ function renderSimpleStartScreen(
       if (box) box.innerHTML = `<div class="alert alert-error">${escapeHtml(msg)}</div>`;
     };
 
+    container.querySelector('#btn-hero-wallet')?.addEventListener('click', () => {
+      void callbacks.onConnectWallet();
+    });
     container.querySelector('#btn-hero-demo')?.addEventListener('click', () => void callbacks.onSeedDemo());
     container.querySelector('#auth-tab-create')?.addEventListener('click', () => {
       authTab = 'create';
       draw();
+      const details = container.querySelector('details');
+      if (details) details.open = true;
     });
     container.querySelector('#auth-tab-signin')?.addEventListener('click', () => {
       authTab = 'signin';
       draw();
+      const details = container.querySelector('details');
+      if (details) details.open = true;
     });
 
     container.querySelector('#form-create-principal')?.addEventListener('submit', async (e) => {

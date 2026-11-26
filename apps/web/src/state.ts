@@ -2,6 +2,7 @@ export interface PrincipalSession {
   principalId: string;
   principalAuthToken: string;
   principalName?: string;
+  walletAddress?: string;
   activeOrgId?: string;
   plumberParticipantId?: string;
   plumberWorkerLinkToken?: string;
@@ -21,6 +22,7 @@ export function loadSession(): PrincipalSession | null {
       principalId: parsed.principalId,
       principalAuthToken: parsed.principalAuthToken,
       principalName: parsed.principalName,
+      walletAddress: parsed.walletAddress,
       activeOrgId: parsed.activeOrgId ?? parsed.orgId,
       plumberParticipantId: parsed.plumberParticipantId,
       plumberWorkerLinkToken: parsed.plumberWorkerLinkToken,
