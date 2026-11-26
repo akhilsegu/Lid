@@ -38,7 +38,7 @@ export function createLidApp(options: CreateLidAppOptions = {}) {
   app.use('*', async (c, next) => {
     await next();
     c.header('X-Content-Type-Options', 'nosniff');
-    c.header('Referrer-Policy', 'no-referrer');
+    c.header('Referrer-Policy', 'strict-origin-when-cross-origin');
   });
   app.use(
     '/v1/*',

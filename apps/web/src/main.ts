@@ -1,3 +1,4 @@
+import './polyfills.js';
 import './styles.css';
 import { apiRequest, showToast } from './api.js';
 import { loadSession, saveSession, type PrincipalSession } from './state.js';

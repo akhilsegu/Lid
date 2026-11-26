@@ -34,6 +34,7 @@ export type BaseUsdcVerifierFn = (
 export function getBaseDefiConfig() {
   const rpcUrl = process.env.LID_BASE_RPC_URL ?? 'https://mainnet.base.org';
   const escrowContract = process.env.LID_BASE_ESCROW_CONTRACT ?? null;
+  const walletConnectProjectId = process.env.LID_WALLETCONNECT_PROJECT_ID ?? null;
   return {
     chainId: BASE_MAINNET_CHAIN_ID,
     chainIdHex: '0x2105',
@@ -44,6 +45,7 @@ export function getBaseDefiConfig() {
     usdcDecimals: 6,
     explorerUrl: BASE_MAINNET_EXPLORER_URL,
     escrowContract,
+    walletConnectProjectId,
     mode: escrowContract ? ('SMART_CONTRACT_ESCROW' as const) : ('DIRECT_BASE_USDC' as const),
   };
 }
