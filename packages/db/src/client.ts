@@ -5,6 +5,7 @@ export type SqliteDatabase = Database.Database;
 
 export class LidDatabase {
   public readonly sqlite: SqliteDatabase;
+  private _mutationVersion = 0;
 
   constructor(filename: string = ':memory:') {
     this.sqlite = new Database(filename);
@@ -13,6 +14,14 @@ export class LidDatabase {
       this.sqlite.pragma('journal_mode = WAL');
     }
     this.migrate();
+  }
+
+  public get mutationVersion(): number {
+    return this._mutationVersion;
+  }
+
+  public markMutated(): void {
+    this._mutationVersion += 1;
   }
 
   public migrate(): void {
@@ -25,7 +34,9 @@ export class LidDatabase {
    */
   public transaction<T>(fn: () => T): T {
     const tx = this.sqlite.transaction(fn);
-    return tx.immediate();
+    const result = tx.immediate();
+    this._mutationVersion += 1;
+    return result;
   }
 
   public close(): void {

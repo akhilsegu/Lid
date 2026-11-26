@@ -2,7 +2,11 @@ import { Hono } from 'hono';
 import { cors } from 'hono/cors';
 import { bodyLimit } from 'hono/body-limit';
 import { LidError } from '@lid/protocol';
-import { createLidDatabase, type LidDatabase } from '@lid/db';
+import {
+  createLidDatabase,
+  type LidDatabase,
+  type PostgresSyncBridge,
+} from '@lid/db';
 import { LidService } from './service.js';
 import { createPrincipalRoutes } from './routes/principals.js';
 import { createParticipantRoutes } from './routes/participants.js';
@@ -22,22 +26,36 @@ export * from './gates.js';
 export * from './demo-seed.js';
 export * from './defi.js';
 
+export interface StorageStatusInfo {
+  mode: 'POSTGRES_SYNC' | 'SQLITE_LOCAL';
+  persistent: boolean;
+}
+
 export interface CreateLidAppOptions {
   db?: LidDatabase;
   dbPath?: string;
   now?: () => Date;
   verifyUsdcTransfer?: BaseUsdcVerifierFn;
   verifyWalletSignature?: WalletSignatureVerifierFn;
+  pgSync?: PostgresSyncBridge;
+  storageInfo?: StorageStatusInfo;
 }
 
 export function createLidApp(options: CreateLidAppOptions = {}) {
-  const db = options.db ?? createLidDatabase(options.dbPath ?? ':memory:');
+  const dbPath = options.dbPath ?? ':memory:';
+  const db = options.db ?? createLidDatabase(dbPath);
   const service = new LidService({
     db,
     now: options.now,
     verifyUsdcTransfer: options.verifyUsdcTransfer,
     verifyWalletSignature: options.verifyWalletSignature,
   });
+
+  const pgSync = options.pgSync;
+  const storageInfo: StorageStatusInfo = options.storageInfo ?? {
+    mode: pgSync ? 'POSTGRES_SYNC' : 'SQLITE_LOCAL',
+    persistent: Boolean(pgSync) || (!dbPath.startsWith('/tmp') && dbPath !== ':memory:'),
+  };
 
   const app = new Hono();
   app.use('*', cors());
@@ -46,6 +64,23 @@ export function createLidApp(options: CreateLidAppOptions = {}) {
     c.header('X-Content-Type-Options', 'nosniff');
     c.header('Referrer-Policy', 'strict-origin-when-cross-origin');
   });
+
+  // Durably flush committed mutations to PostgreSQL BEFORE returning HTTP responses
+  if (pgSync) {
+    app.use('/v1/*', async (c, next) => {
+      await next();
+      if (db.mutationVersion !== pgSync.lastSyncedVersion) {
+        await pgSync.flush(db);
+      }
+    });
+    app.use('/mcp', async (c, next) => {
+      await next();
+      if (db.mutationVersion !== pgSync.lastSyncedVersion) {
+        await pgSync.flush(db);
+      }
+    });
+  }
+
   app.use(
     '/v1/*',
     bodyLimit({
@@ -80,6 +115,7 @@ export function createLidApp(options: CreateLidAppOptions = {}) {
       status: 'ok',
       protocol: 'LID',
       version: '0.1.0',
+      storage: storageInfo,
       now: service.now().toISOString(),
     }),
   );

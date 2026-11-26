@@ -51,6 +51,8 @@ export function appendAuditEvent(
       createdAt,
     );
 
+  db.markMutated();
+
   return {
     id,
     orgId: params.orgId ?? null,

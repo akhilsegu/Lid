@@ -13,3 +13,5 @@ services:
         value: "30000"
       - key: LID_WALLETCONNECT_PROJECT_ID
         sync: false
+      - key: DATABASE_URL
+        sync: false

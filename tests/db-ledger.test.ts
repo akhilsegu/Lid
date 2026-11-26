@@ -1,11 +1,15 @@
 import { describe, expect, it } from 'vitest';
 import {
   LID_TABLES,
+  LID_POSTGRES_SCHEMA_SQL,
+  PostgresSyncBridge,
   createLidDatabase,
   recordLedgerEntry,
   getOrgEscrowBalances,
   appendAuditEvent,
+  type PgPoolLike,
 } from '@lid/db';
+import { createLidApp } from '@lid/api';
 
 function seedMinimalOrg(db: ReturnType<typeof createLidDatabase>) {
   const now = '2026-11-24T16:00:00.000Z';
@@ -190,5 +194,86 @@ describe('@lid/db — 9-Table Schema, Append-Only Ledger & Minor-Unit Accounting
     expect(balances.availableEscrowMinor).toBe(0);
 
     db.close();
+  });
+
+  it('persists and re-hydrates all 9 canonical tables across simulated container wipes via PostgresSyncBridge', async () => {
+    // 1. Verify PostgreSQL DDL defines all 9 canonical tables + append-only triggers
+    for (const table of LID_TABLES) {
+      expect(LID_POSTGRES_SCHEMA_SQL).toContain(`CREATE TABLE IF NOT EXISTS ${table}`);
+    }
+    expect(LID_POSTGRES_SCHEMA_SQL).toContain('escrow_ledger_no_mutate');
+    expect(LID_POSTGRES_SCHEMA_SQL).toContain('audit_events_no_mutate');
+
+    // 2. Simulate remote PostgreSQL using an independent SQLite instance speaking $1..$N SQL
+    const remoteStore = createLidDatabase(':memory:');
+    const pgPool: PgPoolLike = {
+      async connect() {
+        return {
+          async query<T = Record<string, unknown>>(text: string, values?: unknown[]) {
+            const trimmed = text.trim();
+            if (trimmed === LID_POSTGRES_SCHEMA_SQL.trim()) {
+              return { rows: [] as T[] };
+            }
+            if (/^(BEGIN|COMMIT|ROLLBACK)$/i.test(trimmed)) {
+              remoteStore.sqlite.exec(trimmed);
+              return { rows: [] as T[] };
+            }
+            const sqliteSql = trimmed.replace(/\$\d+/g, '?');
+            if (/^SELECT/i.test(sqliteSql)) {
+              const rows = remoteStore.sqlite.prepare(sqliteSql).all(...(values ?? [])) as T[];
+              return { rows };
+            }
+            remoteStore.sqlite.prepare(sqliteSql).run(...(values ?? []));
+            return { rows: [] as T[] };
+          },
+          release() {},
+        };
+      },
+      async end() {
+        remoteStore.close();
+      },
+    };
+
+    // 3. Container #1 boots, seeds live Burst Pipe demo over HTTP (auto-flushing to Postgres!)
+    const db1 = createLidDatabase(':memory:');
+    const pgSync1 = new PostgresSyncBridge(pgPool);
+    await pgSync1.initializeAndHydrate(db1);
+    const { app: app1 } = createLidApp({ db: db1, pgSync: pgSync1 });
+
+    const healthRes = await app1.fetch(new Request('http://lid.test/health'));
+    const health = (await healthRes.json()) as any;
+    expect(health.storage).toEqual({ mode: 'POSTGRES_SYNC', persistent: true });
+
+    const seedRes = await app1.fetch(
+      new Request('http://lid.test/v1/maintenance/seed-burst-pipe', { method: 'POST' }),
+    );
+    expect(seedRes.status).toBe(201);
+    const seeded = (await seedRes.json()) as any;
+    const orgId = seeded.organization.id as string;
+    const principalToken = seeded.principalAuthToken as string;
+
+    // 4. Simulate full Render container wipe: close db1, create fresh empty db2, hydrate from Postgres!
+    db1.close();
+    const db2 = createLidDatabase(':memory:');
+    const pgSync2 = new PostgresSyncBridge(pgPool);
+    const { hydratedRows } = await pgSync2.initializeAndHydrate(db2);
+    expect(hydratedRows).toBeGreaterThan(10);
+
+    const { app: app2 } = createLidApp({ db: db2, pgSync: pgSync2 });
+    const orgRes = await app2.fetch(
+      new Request(`http://lid.test/v1/orgs/${orgId}`, {
+        headers: { 'x-principal-token': principalToken },
+      }),
+    );
+    expect(orgRes.status).toBe(200);
+    const restored = (await orgRes.json()) as any;
+    expect(restored.organization.title).toBe('Burst Pipe Fix & Insurance Claim');
+    expect(restored.organization.balances.lockedMinor).toBe(65_000);
+    expect(restored.organization.balances.releasedMinor).toBe(5_000);
+    expect(restored.organization.balances.balanced).toBe(true);
+    expect(restored.organization.tasks).toHaveLength(3);
+
+    db2.close();
+    await pgSync2.close();
   });
 });
