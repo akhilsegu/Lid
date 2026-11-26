@@ -8,6 +8,7 @@ import {
   renderKeyValuesHtml,
   showToast,
 } from '../api.js';
+import { getConnectedWallet, shortAddress } from '../wallet.js';
 
 interface OpenTaskItem {
   id: string;
@@ -30,6 +31,7 @@ interface ParticipantItem {
   kind: 'AI_AGENT' | 'HUMAN_WORKER';
   capabilities: string[];
   verified: boolean;
+  walletAddress?: string | null;
   reputation?: {
     trustScore: number;
     tier: 'TRUSTED' | 'VERIFIED' | 'NEW' | 'FLAGGED';
@@ -138,6 +140,10 @@ export async function renderTasksAndAgentsView(
                   <input id="par-caps" type="text" placeholder="licensed-plumber, plumbing-diagnostics" required />
                 </label>
               </div>
+              <label class="field">
+                Base Mainnet Wallet Address (optional — required for live USDC payouts)
+                <input id="par-wallet" class="mono" type="text" value="${escapeHtml(getConnectedWallet()?.address ?? '')}" placeholder="0x..." />
+              </label>
               <div style="display:flex;justify-content:flex-end;">
                 <button class="btn btn-primary" type="submit">Save Participant</button>
               </div>
@@ -174,8 +180,13 @@ export async function renderTasksAndAgentsView(
                         <tr>
                           <td>
                             <strong>${escapeHtml(p.name)}</strong>
-                            <div style="margin-top:3px;">
+                            <div style="margin-top:3px;display:flex;gap:5px;flex-wrap:wrap;">
                               <span class="badge ${p.kind === 'AI_AGENT' ? 'badge-open' : 'badge-blocked'}">${p.kind === 'AI_AGENT' ? 'AI Agent' : 'Human'}</span>
+                              ${
+                                p.walletAddress
+                                  ? `<span class="badge badge-completed mono" title="${escapeHtml(p.walletAddress)}">Base ${escapeHtml(shortAddress(p.walletAddress))}</span>`
+                                  : ''
+                              }
                             </div>
                           </td>
                           <td>
@@ -366,9 +377,16 @@ export async function renderTasksAndAgentsView(
         .split(',')
         .map((s) => s.trim())
         .filter(Boolean);
+      const walletAddress = (container.querySelector('#par-wallet') as HTMLInputElement).value.trim();
 
       const res = await apiRequest<{ participant: ParticipantItem }>('POST', '/v1/participants', {
-        body: { name, kind, capabilities, verified: true },
+        body: {
+          name,
+          kind,
+          capabilities,
+          verified: true,
+          ...(walletAddress ? { walletAddress } : {}),
+        },
       });
       showRegisterForm = false;
       showToast(`Registered ${res.participant.name}!`, 'success');

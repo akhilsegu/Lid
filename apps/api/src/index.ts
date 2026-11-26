@@ -10,20 +10,27 @@ import { createOrgRoutes } from './routes/orgs.js';
 import { createTaskRoutes } from './routes/tasks.js';
 import { createMaintenanceRoutes } from './routes/maintenance.js';
 import { registerRemoteMcpAndDiscovery } from './routes/mcp.js';
+import { getBaseDefiConfig, type BaseUsdcVerifierFn } from './defi.js';
 
 export * from './service.js';
 export * from './gates.js';
 export * from './demo-seed.js';
+export * from './defi.js';
 
 export interface CreateLidAppOptions {
   db?: LidDatabase;
   dbPath?: string;
   now?: () => Date;
+  verifyUsdcTransfer?: BaseUsdcVerifierFn;
 }
 
 export function createLidApp(options: CreateLidAppOptions = {}) {
   const db = options.db ?? createLidDatabase(options.dbPath ?? ':memory:');
-  const service = new LidService({ db, now: options.now });
+  const service = new LidService({
+    db,
+    now: options.now,
+    verifyUsdcTransfer: options.verifyUsdcTransfer,
+  });
 
   const app = new Hono();
   app.use('*', cors());
@@ -90,6 +97,9 @@ export function createLidApp(options: CreateLidAppOptions = {}) {
     const task = service.getTaskByWorkerLinkToken(token);
     return c.json({ task });
   });
+
+  // Base Mainnet DeFi configuration (Chain ID 8453 + official USDC)
+  app.get('/v1/defi/config', (c) => c.json({ defi: getBaseDefiConfig() }));
 
   // Remote Streamable HTTP MCP endpoint (/mcp) & /.well-known/lid.json agent manifest
   registerRemoteMcpAndDiscovery(app);

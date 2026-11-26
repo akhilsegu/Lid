@@ -15,6 +15,7 @@ import {
   RateTaskParticipantRequestSchema,
   compileRoleDag,
   computeHoldbackSplit,
+  centsToUsdcAtomic,
   inspectUntrustedSubmission,
   buildUntrustedUpstreamArtifact,
   computeParticipantReputation,
@@ -47,10 +48,16 @@ import {
   hashOtp,
   type DeterministicVerificationOutcome,
 } from './gates.js';
+import {
+  verifyBaseMainnetUsdcTransfer,
+  type BaseUsdcVerifierFn,
+  type VerifiedBaseUsdcTransfer,
+} from './defi.js';
 
 export interface LidServiceOptions {
   db: LidDatabase;
   now?: () => Date;
+  verifyUsdcTransfer?: BaseUsdcVerifierFn;
 }
 
 export interface PrincipalRecord {
@@ -68,6 +75,7 @@ export interface ParticipantRecord {
   kind: ParticipantKind;
   capabilities: string[];
   verified: boolean;
+  walletAddress: string | null;
   metadata: Record<string, unknown>;
   createdAt: string;
 }
@@ -124,10 +132,12 @@ function generateWorkerLinkToken(): string {
 export class LidService {
   public readonly db: LidDatabase;
   private readonly nowFn: () => Date;
+  private readonly verifyUsdcTransfer: BaseUsdcVerifierFn;
 
   constructor(options: LidServiceOptions) {
     this.db = options.db;
     this.nowFn = options.now ?? (() => new Date());
+    this.verifyUsdcTransfer = options.verifyUsdcTransfer ?? verifyBaseMainnetUsdcTransfer;
   }
 
   public now(): Date {
@@ -297,6 +307,13 @@ export class LidService {
     const id = input.id ?? `par_${randomUUID().slice(0, 12)}`;
     const nowIso = this.nowIso();
 
+    const mergedMetadata: Record<string, unknown> = {
+      ...input.metadata,
+      ...(input.walletAddress ? { walletAddress: input.walletAddress } : {}),
+    };
+    const walletAddress =
+      typeof mergedMetadata.walletAddress === 'string' ? mergedMetadata.walletAddress : null;
+
     this.db.transaction(() => {
       const existing = this.db.sqlite
         .prepare(`SELECT id FROM participants WHERE id = ?`)
@@ -316,7 +333,7 @@ export class LidService {
           input.kind,
           JSON.stringify(input.capabilities),
           input.verified ? 1 : 0,
-          JSON.stringify(input.metadata),
+          JSON.stringify(mergedMetadata),
           nowIso,
         );
     });
@@ -327,7 +344,8 @@ export class LidService {
       kind: input.kind,
       capabilities: input.capabilities,
       verified: input.verified,
-      metadata: input.metadata,
+      walletAddress,
+      metadata: mergedMetadata,
       createdAt: nowIso,
     };
   }
@@ -354,13 +372,18 @@ export class LidService {
       throw new LidError('NOT_FOUND', `Participant "${participantId}" not found`, 404);
     }
 
+    const metadata = JSON.parse(row.metadata_json) as Record<string, unknown>;
+    const walletAddress =
+      typeof metadata.walletAddress === 'string' ? metadata.walletAddress : null;
+
     return {
       id: row.id,
       name: row.name,
       kind: row.kind,
       capabilities: JSON.parse(row.capabilities_json) as string[],
       verified: row.verified === 1,
-      metadata: JSON.parse(row.metadata_json) as Record<string, unknown>,
+      walletAddress,
+      metadata,
       createdAt: row.created_at,
     };
   }
@@ -488,16 +511,20 @@ export class LidService {
     }>;
 
     return rows
-      .map((row) => ({
-        id: row.id,
-        name: row.name,
-        kind: row.kind,
-        capabilities: JSON.parse(row.capabilities_json) as string[],
-        verified: row.verified === 1,
-        metadata: JSON.parse(row.metadata_json) as Record<string, unknown>,
-        createdAt: row.created_at,
-        reputation: this.getParticipantReputation(row.id),
-      }))
+      .map((row) => {
+        const metadata = JSON.parse(row.metadata_json) as Record<string, unknown>;
+        return {
+          id: row.id,
+          name: row.name,
+          kind: row.kind,
+          capabilities: JSON.parse(row.capabilities_json) as string[],
+          verified: row.verified === 1,
+          walletAddress: typeof metadata.walletAddress === 'string' ? metadata.walletAddress : null,
+          metadata,
+          createdAt: row.created_at,
+          reputation: this.getParticipantReputation(row.id),
+        };
+      })
       .sort(
         (a, b) =>
           b.reputation.trustScore - a.reputation.trustScore ||
@@ -530,7 +557,10 @@ export class LidService {
 
     this.db.transaction(() => {
       const budget = getPrincipalBudgetSummary(this.db, spec.principalId);
-      if (budget.currency !== spec.currency) {
+      const usdPegged =
+        (budget.currency === 'USD' || budget.currency === 'USDC') &&
+        (spec.currency === 'USD' || spec.currency === 'USDC');
+      if (budget.currency !== spec.currency && !usdPegged) {
         throw new LidError(
           'VALIDATION_ERROR',
           `Org currency (${spec.currency}) does not match Principal currency (${budget.currency})`,
@@ -837,10 +867,15 @@ export class LidService {
       };
 
       if (isPrincipalView) {
-        const subs = this.listTaskSubmissions(row.task_id).map((s) => ({
-          ...s,
-          participantReputation: this.getParticipantReputation(s.participantId),
-        }));
+        const subs = this.listTaskSubmissions(row.task_id).map((s) => {
+          const par = this.getParticipant(s.participantId);
+          return {
+            ...s,
+            participantName: par.name,
+            participantWalletAddress: par.walletAddress,
+            participantReputation: this.getParticipantReputation(s.participantId),
+          };
+        });
         const approvedSub = row.approved_submission_id
           ? subs.find((s) => s.id === row.approved_submission_id)
           : undefined;
@@ -1676,7 +1711,7 @@ export class LidService {
   // Principal 1-Tap Approval, Rejection, Dispute & Org Close
   // ===========================================================================
 
-  public approveTask(
+  public async approveTask(
     taskId: string,
     principalAuthToken: string | undefined,
     rawInput: unknown = {},
@@ -1691,12 +1726,27 @@ export class LidService {
 
     const precheck = this.db.sqlite
       .prepare(
-        `SELECT t.id, t.org_id, o.principal_id
+        `SELECT t.id, t.org_id, t.role_slug, t.status, t.payout_minor, t.currency,
+                o.principal_id, o.status AS org_status,
+                r.acceptance_spec_json
          FROM tasks t
          INNER JOIN organizations o ON o.id = t.org_id
+         INNER JOIN roles r ON r.id = t.role_id
          WHERE t.id = ?`,
       )
-      .get(taskId) as { id: string; org_id: string; principal_id: string } | undefined;
+      .get(taskId) as
+      | {
+          id: string;
+          org_id: string;
+          role_slug: string;
+          status: TaskStatus;
+          payout_minor: number;
+          currency: string;
+          principal_id: string;
+          org_status: OrgStatus;
+          acceptance_spec_json: string;
+        }
+      | undefined;
 
     if (!precheck) {
       throw new LidError('NOT_FOUND', `Task "${taskId}" not found`, 404);
@@ -1705,7 +1755,89 @@ export class LidService {
     // Mandatory Safety Invariant #1: ONLY authenticated Principal can execute 1-Tap Approve
     this.assertPrincipalAuth(precheck.principal_id, principalAuthToken, precheck.org_id, taskId);
 
+    // For real-money Base Mainnet USDC tasks, independently verify the on-chain ERC-20 transfer BEFORE settling
+    let onChainProof: VerifiedBaseUsdcTransfer | null = null;
+    if (precheck.currency === 'USDC') {
+      if (!input.onChainTxHash) {
+        throw new LidError(
+          'VALIDATION_ERROR',
+          'Base Mainnet USDC payout requires onChainTxHash from your signed wallet transfer',
+          400,
+        );
+      }
+      if (precheck.status !== 'AWAITING_PRINCIPAL_APPROVAL') {
+        throw new LidError(
+          'CONFLICT',
+          `Task "${taskId}" is "${precheck.status}", not AWAITING_PRINCIPAL_APPROVAL`,
+          409,
+        );
+      }
+
+      const pendingSub = input.submissionId
+        ? (this.db.sqlite
+            .prepare(`SELECT id, participant_id, status FROM submissions WHERE id = ? AND task_id = ?`)
+            .get(input.submissionId, taskId) as
+            | { id: string; participant_id: string; status: string }
+            | undefined)
+        : (this.db.sqlite
+            .prepare(
+              `SELECT id, participant_id, status FROM submissions
+               WHERE task_id = ? AND status = 'AWAITING_PRINCIPAL_APPROVAL'
+               ORDER BY submitted_at DESC LIMIT 1`,
+            )
+            .get(taskId) as
+            | { id: string; participant_id: string; status: string }
+            | undefined);
+
+      if (!pendingSub || pendingSub.status !== 'AWAITING_PRINCIPAL_APPROVAL') {
+        throw new LidError(
+          'NOT_FOUND',
+          `No submission awaiting Principal approval found for task "${taskId}"`,
+          404,
+        );
+      }
+
+      const worker = this.getParticipant(pendingSub.participant_id);
+      if (!worker.walletAddress) {
+        throw new LidError(
+          'VALIDATION_ERROR',
+          `Participant "${worker.name}" must have a registered Base EVM wallet address (0x...) to receive USDC`,
+          400,
+        );
+      }
+
+      const acceptancePre = JSON.parse(precheck.acceptance_spec_json) as AcceptanceSpec;
+      const { immediateMinor } = acceptancePre.holdback
+        ? computeHoldbackSplit(Number(precheck.payout_minor), acceptancePre.holdback.bps)
+        : { immediateMinor: Number(precheck.payout_minor) };
+
+      onChainProof = await this.verifyUsdcTransfer({
+        txHash: input.onChainTxHash,
+        expectedRecipient: worker.walletAddress,
+        expectedMinAtomicUsdc: centsToUsdcAtomic(immediateMinor),
+      });
+    }
+
     return this.db.transaction(() => {
+      if (onChainProof) {
+        // Anti-replay: forbid reusing the same Base Mainnet txHash across tasks
+        const priorUsage = this.db.sqlite
+          .prepare(
+            `SELECT id FROM audit_events
+             WHERE event_type = 'ONCHAIN_USDC_SETTLEMENT_VERIFIED'
+               AND LOWER(details_json) LIKE ?
+             LIMIT 1`,
+          )
+          .get(`%${onChainProof.txHash.toLowerCase()}%`) as { id: string } | undefined;
+        if (priorUsage) {
+          throw new LidError(
+            'IDEMPOTENCY_CONFLICT',
+            `Base Mainnet transaction "${onChainProof.txHash}" has already been used to settle a task`,
+            409,
+          );
+        }
+      }
+
       const taskRow = this.db.sqlite
         .prepare(
           `SELECT t.id, t.org_id, t.role_slug, t.status, t.payout_minor, t.currency, t.active_claim_id,
@@ -1795,6 +1927,13 @@ export class LidService {
       const acceptance = JSON.parse(taskRow.acceptance_spec_json) as AcceptanceSpec;
       const rawPayload = JSON.parse(subRow.untrusted_payload_json) as Record<string, unknown>;
 
+      const baseReason = input.note
+        ? `Principal 1-Tap approval (${input.note})`
+        : `Principal 1-Tap approval for role "${taskRow.role_slug}"`;
+      const reason = onChainProof
+        ? `${baseReason} | Base Mainnet USDC tx: ${onChainProof.explorerUrl}`
+        : baseReason;
+
       const settled = this.settleCompletedTaskTx({
         orgId: taskRow.org_id,
         taskId,
@@ -1809,12 +1948,31 @@ export class LidService {
         contentHash: subRow.content_hash,
         actorType: 'PRINCIPAL',
         actorId: taskRow.principal_id,
-        reason: input.note
-          ? `Principal 1-Tap approval (${input.note})`
-          : `Principal 1-Tap approval for role "${taskRow.role_slug}"`,
+        reason,
         idempotencyKeyPrefix: input.idempotencyKey,
         now,
       });
+
+      if (onChainProof) {
+        appendAuditEvent(this.db, {
+          orgId: taskRow.org_id,
+          taskId,
+          actorType: 'PRINCIPAL',
+          actorId: taskRow.principal_id,
+          eventType: 'ONCHAIN_USDC_SETTLEMENT_VERIFIED',
+          details: {
+            txHash: onChainProof.txHash,
+            chainId: onChainProof.chainId,
+            blockNumber: onChainProof.blockNumber,
+            usdcAddress: onChainProof.usdcAddress,
+            from: onChainProof.from,
+            to: onChainProof.to,
+            amountAtomic: onChainProof.amountAtomic.toString(),
+            explorerUrl: onChainProof.explorerUrl,
+          },
+          nowIso,
+        });
+      }
 
       appendAuditEvent(this.db, {
         orgId: taskRow.org_id,
@@ -1827,6 +1985,8 @@ export class LidService {
           participantId: subRow.participant_id,
           ledgerEntryIds: settled.ledgerEntries.map((e) => e.id),
           unlockedTaskIds: settled.unlockedTaskIds,
+          onChainTxHash: onChainProof?.txHash ?? null,
+          explorerUrl: onChainProof?.explorerUrl ?? null,
           note: input.note ?? null,
         },
         nowIso,
@@ -1838,6 +1998,12 @@ export class LidService {
         status: 'COMPLETED',
         ledgerEntries: settled.ledgerEntries,
         unlockedTaskIds: settled.unlockedTaskIds,
+        onChainSettlement: onChainProof
+          ? {
+              ...onChainProof,
+              amountAtomic: onChainProof.amountAtomic.toString(),
+            }
+          : null,
         balances: getOrgEscrowBalances(this.db, taskRow.org_id),
       };
     });

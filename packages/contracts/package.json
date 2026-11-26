@@ -1,0 +1,16 @@
+{
+  "name": "@lid/contracts",
+  "version": "0.1.0",
+  "type": "module",
+  "scripts": {
+    "build": "tsx scripts/compile.ts",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "deploy:base": "tsx scripts/deploy-base.ts"
+  },
+  "dependencies": {
+    "viem": "^2.29.0"
+  },
+  "devDependencies": {
+    "solc": "^0.8.28"
+  }
+}

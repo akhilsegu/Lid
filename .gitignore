@@ -1,5 +1,6 @@
 node_modules/
 dist/
+packages/contracts/artifacts/
 *.db
 *.db-wal
 *.db-shm

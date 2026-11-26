@@ -47,7 +47,7 @@ export function createTaskRoutes(service: LidService): Hono {
     const principalAuthToken = c.req.header('x-principal-token');
     const idempotencyKey = c.req.header('idempotency-key');
     const body = await c.req.json().catch(() => ({}));
-    const result = service.approveTask(id, principalAuthToken, {
+    const result = await service.approveTask(id, principalAuthToken, {
       ...body,
       ...(idempotencyKey ? { idempotencyKey } : {}),
     });

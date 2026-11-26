@@ -25,6 +25,7 @@ interface RoleDraft {
 
 interface OrgDraft {
   templateId: 'burst-pipe' | 'electrical' | 'custom';
+  currency: 'USD' | 'USDC';
   title: string;
   description: string;
   budgetCapDollars: number;
@@ -38,6 +39,7 @@ function getTemplate(kind: 'burst-pipe' | 'electrical' | 'custom'): OrgDraft {
   if (kind === 'burst-pipe') {
     return {
       templateId: 'burst-pipe',
+      currency: 'USD',
       title: 'Burst Pipe Fix & Insurance Claim',
       description: 'AI triages leak, licensed plumber repairs on site, AI builds insurance claim.',
       budgetCapDollars: 650,
@@ -154,6 +156,7 @@ function getTemplate(kind: 'burst-pipe' | 'electrical' | 'custom'): OrgDraft {
   if (kind === 'electrical') {
     return {
       templateId: 'electrical',
+      currency: 'USD',
       title: 'Electrical Panel Repair & Permit Summary',
       description: 'Licensed electrician fixes tripped breaker on site; AI prepares permit compliance packet.',
       budgetCapDollars: 500,
@@ -232,6 +235,7 @@ function getTemplate(kind: 'burst-pipe' | 'electrical' | 'custom'): OrgDraft {
 
   return {
     templateId: 'custom',
+    currency: 'USD',
     title: 'Simple Verified Job',
     description: 'Single-step job paid only after proof and your 1-tap approval.',
     budgetCapDollars: 200,
@@ -334,7 +338,20 @@ export function renderCreateOrgView(
 
         <form id="form-create-org">
           <section class="panel">
-            <h2 class="panel-title" style="margin-bottom:14px;">1. Basics &amp; Max Budget</h2>
+            <h2 class="panel-title" style="margin-bottom:12px;">1. Basics &amp; Payment Mode</h2>
+            <div class="subtabs" style="margin-bottom:14px;">
+              <button class="subtab ${draft.currency === 'USDC' ? 'active' : ''}" data-pay-mode="USDC" type="button">
+                Live Money &mdash; Base Mainnet USDC
+              </button>
+              <button class="subtab ${draft.currency === 'USD' ? 'active' : ''}" data-pay-mode="USD" type="button">
+                Sandbox &mdash; Simulated USD
+              </button>
+            </div>
+            ${
+              draft.currency === 'USDC'
+                ? `<div class="alert alert-warn" style="margin-bottom:14px;"><strong>Live Base Mainnet USDC:</strong> When you tap Approve, your connected Web3 wallet sends real USDC (Chain ID 8453) directly to the worker's verified <span class="mono">0x…</span> address and LID verifies the on-chain receipt before marking the step paid.</div>`
+                : ''
+            }
             <div class="form-grid">
               <div class="form-row-2">
                 <label class="field">
@@ -343,7 +360,7 @@ export function renderCreateOrgView(
                 </label>
                 <div class="form-row-2">
                   <label class="field">
-                    Max Budget Cap (USD)
+                    Max Budget Cap (${draft.currency})
                     <input id="org-cap" type="number" min="1" step="1" value="${draft.budgetCapDollars}" required />
                   </label>
                   <label class="field">
@@ -550,9 +567,27 @@ export function renderCreateOrgView(
       draw();
     });
 
+    container.querySelectorAll<HTMLButtonElement>('[data-pay-mode]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        syncOrgInputs();
+        const mode = btn.dataset.payMode as 'USD' | 'USDC';
+        draft.currency = mode;
+        if (mode === 'USDC') {
+          // For real Base Mainnet USDC, default every step to require Principal wallet approval
+          for (const r of draft.roles) r.requirePrincipalApproval = true;
+        }
+        draw();
+      });
+    });
+
     container.querySelectorAll<HTMLButtonElement>('[data-template]').forEach((btn) => {
       btn.addEventListener('click', () => {
+        const prevCurrency = draft.currency;
         draft = getTemplate(btn.dataset.template as 'burst-pipe' | 'electrical' | 'custom');
+        draft.currency = prevCurrency;
+        if (prevCurrency === 'USDC') {
+          for (const r of draft.roles) r.requirePrincipalApproval = true;
+        }
         draw();
       });
     });
@@ -707,7 +742,7 @@ export function renderCreateOrgView(
             principalId: session.principalId,
             title: draft.title.trim(),
             description: draft.description.trim(),
-            currency: 'USD',
+            currency: draft.currency,
             budgetCapMinor: dollarsToMinor(draft.budgetCapDollars),
             ttlSeconds: Math.max(60, Math.round(draft.ttlHours * 3600)),
             autoCloseOnComplete: draft.autoCloseOnComplete,

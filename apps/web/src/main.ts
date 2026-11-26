@@ -1,6 +1,7 @@
 import './styles.css';
 import { apiRequest, showToast } from './api.js';
 import { loadSession, saveSession, type PrincipalSession } from './state.js';
+import { connectBaseWallet, getConnectedWallet, shortAddress } from './wallet.js';
 import { renderPrincipalView } from './views/principal.js';
 import { renderCreateOrgView } from './views/create-org.js';
 import { renderTasksAndAgentsView } from './views/tasks.js';
@@ -81,6 +82,8 @@ async function seedDemo(): Promise<void> {
 async function render(): Promise<void> {
   const route = parseRoute();
 
+  const wallet = getConnectedWallet();
+
   root.innerHTML = `
     <header class="topbar">
       <div class="topbar-inner">
@@ -104,9 +107,18 @@ async function render(): Promise<void> {
           </button>
         </nav>
 
-        <button id="btn-top-seed" class="btn btn-sm btn-approve" type="button">
-          Try Live Demo
-        </button>
+        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+          <button id="btn-connect-wallet" class="btn btn-sm" type="button">
+            ${
+              wallet
+                ? `Base &middot; ${shortAddress(wallet.address)} &middot; ${wallet.usdcBalanceFormatted}`
+                : 'Connect Base Wallet'
+            }
+          </button>
+          <button id="btn-top-seed" class="btn btn-sm btn-approve" type="button">
+            Try Live Demo
+          </button>
+        </div>
       </div>
     </header>
     <div id="view-outlet"></div>
@@ -117,6 +129,15 @@ async function render(): Promise<void> {
   root.querySelector('#tab-create')?.addEventListener('click', () => navigate('#create'));
   root.querySelector('#tab-tasks')?.addEventListener('click', () => navigate('#tasks'));
   root.querySelector('#btn-top-seed')?.addEventListener('click', () => void seedDemo());
+  root.querySelector('#btn-connect-wallet')?.addEventListener('click', async () => {
+    try {
+      const w = await connectBaseWallet();
+      showToast(`Connected Base Mainnet (${shortAddress(w.address)} · ${w.usdcBalanceFormatted})`, 'success');
+      await render();
+    } catch (err) {
+      showToast((err as Error).message, 'error');
+    }
+  });
 
   const outlet = root.querySelector<HTMLElement>('#view-outlet')!;
 

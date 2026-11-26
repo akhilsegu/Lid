@@ -371,6 +371,16 @@ export async function renderWorkerView(
                       : 'e.g. Marco Rossi'
                   }" />
                 </label>
+                ${
+                  task.currency === 'USDC'
+                    ? `
+                  <label class="field">
+                    Your Base Mainnet Wallet Address (0x...) *
+                    <input id="quick-worker-wallet" class="mono" type="text" placeholder="0x... (where you'll receive USDC)" />
+                  </label>
+                `
+                    : ''
+                }
                 <button id="btn-quick-register-claim" class="btn btn-lg btn-primary" type="button">
                   Accept Job
                 </button>
@@ -513,8 +523,14 @@ export async function renderWorkerView(
 
     container.querySelector('#btn-quick-register-claim')?.addEventListener('click', async () => {
       const name = (container.querySelector('#quick-worker-name') as HTMLInputElement).value.trim();
+      const walletEl = container.querySelector<HTMLInputElement>('#quick-worker-wallet');
+      const walletAddress = walletEl?.value.trim() ?? '';
       if (!name) {
         setFeedback('error', 'Please enter a name to accept this job.');
+        return;
+      }
+      if (task.currency === 'USDC' && !walletAddress) {
+        setFeedback('error', 'Please enter your Base Mainnet wallet address (0x...) to receive USDC.');
         return;
       }
       try {
@@ -524,6 +540,7 @@ export async function renderWorkerView(
             kind: task.participantKind,
             capabilities: task.requiredCapabilities,
             verified: true,
+            ...(walletAddress ? { walletAddress } : {}),
           },
         });
         await apiRequest('POST', `/v1/tasks/${encodeURIComponent(task.id)}/claim`, {

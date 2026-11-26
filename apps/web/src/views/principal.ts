@@ -10,6 +10,7 @@ import {
   showToast,
 } from '../api.js';
 import type { PrincipalSession } from '../state.js';
+import { sendBaseMainnetUsdc, shortAddress } from '../wallet.js';
 
 interface TrustSummary {
   trustScore: number;
@@ -49,6 +50,8 @@ interface OrgTask {
   submissions?: Array<{
     id: string;
     participantId: string;
+    participantName?: string;
+    participantWalletAddress?: string | null;
     status: string;
     untrustedPayload: Record<string, unknown>;
     proofMetadata: Record<string, unknown>;
@@ -301,6 +304,11 @@ export async function renderPrincipalView(
               <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
                 <h1>${escapeHtml(org.title)}</h1>
                 <span class="badge ${statusBadgeClass(org.status)}">${escapeHtml(friendlyStatus(org.status))}</span>
+                ${
+                  org.currency === 'USDC'
+                    ? `<span class="badge badge-open">Base Mainnet USDC &middot; Live Money</span>`
+                    : `<span class="badge badge-blocked">Sandbox USD</span>`
+                }
               </div>
               <p>${escapeHtml(org.description || 'Budget-capped multi-step job')} &middot; Time left: <span class="mono">${escapeHtml(formatTimeRemaining(org.expiresAt))}</span></p>
             </div>
@@ -408,11 +416,30 @@ export async function renderPrincipalView(
                                   </span>`
                                 : ''
                             }
+                            ${
+                              org.currency === 'USDC'
+                                ? sub.participantWalletAddress
+                                  ? `<span class="badge badge-open mono">To: ${escapeHtml(shortAddress(sub.participantWalletAddress))}</span>`
+                                  : `<span class="badge badge-rejected">Worker missing 0x wallet</span>`
+                                : ''
+                            }
                           </div>
                         </div>
                         <div style="display:flex;gap:8px;flex-wrap:wrap;">
-                          <button class="btn btn-approve" data-approve-task="${escapeHtml(task.id)}" data-sub-id="${escapeHtml(sub.id)}" type="button">
-                            Approve &amp; Pay ${formatCents(immediateMinor, org.currency)}
+                          <button
+                            class="btn btn-approve"
+                            data-approve-task="${escapeHtml(task.id)}"
+                            data-sub-id="${escapeHtml(sub.id)}"
+                            data-currency="${escapeHtml(org.currency)}"
+                            data-wallet="${escapeHtml(sub.participantWalletAddress ?? '')}"
+                            data-immediate-minor="${immediateMinor}"
+                            type="button"
+                          >
+                            ${
+                              org.currency === 'USDC'
+                                ? `Pay ${formatCents(immediateMinor, 'USDC')} on Base`
+                                : `Approve &amp; Pay ${formatCents(immediateMinor, org.currency)}`
+                            }
                           </button>
                           <button class="btn btn-danger" data-reject-task="${escapeHtml(task.id)}" data-sub-id="${escapeHtml(sub.id)}" type="button">
                             Reject
@@ -612,16 +639,27 @@ export async function renderPrincipalView(
                     </thead>
                     <tbody>
                       ${org.ledger
-                        .map(
-                          (e) => `
+                        .map((e) => {
+                          const baseScanMatch = e.reason.match(/https:\/\/basescan\.org\/tx\/0x[a-fA-F0-9]{64}/);
+                          const cleanReason = baseScanMatch
+                            ? e.reason.replace(/\s*\|\s*Base Mainnet USDC tx:\s*https:\/\/basescan\.org\/tx\/0x[a-fA-F0-9]{64}/, '')
+                            : e.reason;
+                          return `
                         <tr>
                           <td><span class="badge ${statusBadgeClass(e.entryType)}">${escapeHtml(e.entryType)}</span></td>
                           <td class="mono"><strong>${formatCents(e.amountMinor, e.currency)}</strong></td>
                           <td style="font-size:12px;">${escapeHtml(e.actorType)}</td>
-                          <td style="font-size:12px;color:var(--ink-secondary);">${escapeHtml(e.reason)}</td>
+                          <td style="font-size:12px;color:var(--ink-secondary);">
+                            ${escapeHtml(cleanReason)}
+                            ${
+                              baseScanMatch
+                                ? ` <a href="${escapeHtml(baseScanMatch[0])}" target="_blank" rel="noopener" style="color:var(--accent-blue);font-weight:600;">View on BaseScan &#8599;</a>`
+                                : ''
+                            }
+                          </td>
                         </tr>
-                      `,
-                        )
+                      `;
+                        })
                         .join('')}
                     </tbody>
                   </table>
@@ -770,17 +808,43 @@ export async function renderPrincipalView(
       btn.addEventListener('click', async () => {
         const taskId = btn.dataset.approveTask!;
         const submissionId = btn.dataset.subId;
+        const currency = btn.dataset.currency ?? 'USD';
+        const workerWallet = btn.dataset.wallet ?? '';
+        const immediateMinor = Number(btn.dataset.immediateMinor ?? 0);
         btn.disabled = true;
         try {
+          let onChainTxHash: string | undefined;
+          if (currency === 'USDC') {
+            if (!workerWallet) {
+              throw new Error(
+                'This worker has not registered a Base Mainnet wallet address (0x...). Ask them to register with a wallet address first.',
+              );
+            }
+            btn.textContent = 'Confirm in Wallet (Base Mainnet)...';
+            const tx = await sendBaseMainnetUsdc(workerWallet, immediateMinor);
+            onChainTxHash = tx.txHash;
+            btn.textContent = 'Verifying on Base Mainnet...';
+          }
+
           await apiRequest('POST', `/v1/tasks/${encodeURIComponent(taskId)}/approve`, {
             principalToken: session.principalAuthToken,
-            body: { submissionId, note: '1-Tap approved by owner' },
+            body: {
+              submissionId,
+              note: currency === 'USDC' ? '1-Tap Base Mainnet USDC settlement' : '1-Tap approved by owner',
+              ...(onChainTxHash ? { onChainTxHash } : {}),
+            },
           });
-          showToast('Approved & payment released!', 'success');
+          showToast(
+            currency === 'USDC'
+              ? 'Real Base Mainnet USDC payment verified & settled!'
+              : 'Approved & payment released!',
+            'success',
+          );
           await callbacks.onRefresh();
         } catch (err) {
           btn.disabled = false;
           setFeedback('error', (err as Error).message);
+          await callbacks.onRefresh();
         }
       });
     });

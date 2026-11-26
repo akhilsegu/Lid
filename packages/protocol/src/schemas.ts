@@ -14,8 +14,16 @@ import { z } from 'zod';
 
 export const CurrencySchema = z
   .string()
-  .regex(/^[A-Z]{3}$/, 'Currency must be a 3-letter ISO-4217 code')
+  .regex(/^[A-Z]{3,4}$/, 'Currency must be a 3-4 letter code (e.g. USD, USDC)')
   .default('USD');
+
+export const EvmAddressSchema = z
+  .string()
+  .regex(/^0x[a-fA-F0-9]{40}$/, 'Must be a valid 0x EVM wallet address');
+
+export const TxHashSchema = z
+  .string()
+  .regex(/^0x[a-fA-F0-9]{64}$/, 'Must be a valid 0x 64-hex transaction hash');
 
 export const MinorUnitsSchema = z
   .number()
@@ -285,6 +293,7 @@ export const CreateParticipantRequestSchema = z.object({
   kind: ParticipantKindSchema,
   capabilities: z.array(z.string().min(1).max(64)).default([]),
   verified: z.boolean().default(true),
+  walletAddress: EvmAddressSchema.optional(),
   metadata: z.record(z.unknown()).default({}),
 });
 export type CreateParticipantRequest = z.infer<typeof CreateParticipantRequestSchema>;
@@ -307,6 +316,7 @@ export type SubmitTaskRequest = z.infer<typeof SubmitTaskRequestSchema>;
 export const ApproveTaskRequestSchema = z.object({
   submissionId: z.string().min(1).optional(),
   note: z.string().max(500).optional(),
+  onChainTxHash: TxHashSchema.optional(),
   idempotencyKey: z.string().min(1).max(255).optional(),
 });
 export type ApproveTaskRequest = z.infer<typeof ApproveTaskRequestSchema>;

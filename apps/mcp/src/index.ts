@@ -1,9 +1,11 @@
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { z } from 'zod';
 import {
+  EvmAddressSchema,
   OrgSpecSchema,
   ParticipantKindSchema,
   ProofMetadataSchema,
+  TxHashSchema,
 } from '@lid/protocol';
 
 export interface LidMcpClientOptions {
@@ -84,20 +86,22 @@ export function createLidMcpServer(options: LidMcpClientOptions = {}): McpServer
 
   server.tool(
     'register_participant',
-    'Register an AI agent or verified human worker participant with capabilities before claiming LID tasks.',
+    'Register an AI agent or verified human worker participant with capabilities and optional Base Mainnet EVM wallet address (0x...) for real USDC payouts.',
     {
       name: z.string().min(1).max(120),
       kind: ParticipantKindSchema.default('AI_AGENT'),
       capabilities: z.array(z.string().min(1).max(64)).default([]),
+      walletAddress: EvmAddressSchema.optional().describe('Base Mainnet 0x wallet address for receiving real USDC payouts.'),
       metadata: z.record(z.unknown()).optional(),
     },
-    async ({ name, kind, capabilities, metadata }) => {
+    async ({ name, kind, capabilities, walletAddress, metadata }) => {
       const res = await client.request('POST', '/v1/participants', {
         body: {
           name,
           kind,
           capabilities,
           verified: true,
+          ...(walletAddress ? { walletAddress } : {}),
           ...(metadata ? { metadata } : {}),
         },
       });
@@ -221,7 +225,7 @@ export function createLidMcpServer(options: LidMcpClientOptions = {}): McpServer
 
   server.tool(
     'approve_task',
-    'Execute Principal 1-Tap approval for a task in AWAITING_PRINCIPAL_APPROVAL. Requires valid Principal authorization token; LLMs cannot self-approve escrow releases.',
+    'Execute Principal 1-Tap approval for a task in AWAITING_PRINCIPAL_APPROVAL. Requires valid Principal authorization token (and onChainTxHash for Base Mainnet USDC tasks).',
     {
       taskId: z.string().min(1),
       principalAuthToken: z
@@ -230,13 +234,15 @@ export function createLidMcpServer(options: LidMcpClientOptions = {}): McpServer
         .describe('Principal secret authorization token (never held by untrusted worker agents).'),
       submissionId: z.string().optional(),
       note: z.string().optional(),
+      onChainTxHash: TxHashSchema.optional().describe('Confirmed Base Mainnet USDC transfer tx hash (required for USDC jobs).'),
       idempotencyKey: z.string().optional(),
     },
-    async ({ taskId, principalAuthToken, submissionId, note, idempotencyKey }) => {
+    async ({ taskId, principalAuthToken, submissionId, note, onChainTxHash, idempotencyKey }) => {
       const res = await client.request('POST', `/v1/tasks/${encodeURIComponent(taskId)}/approve`, {
         body: {
           ...(submissionId ? { submissionId } : {}),
           ...(note ? { note } : {}),
+          ...(onChainTxHash ? { onChainTxHash } : {}),
         },
         principalAuthToken,
         idempotencyKey,

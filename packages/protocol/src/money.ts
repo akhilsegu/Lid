@@ -49,14 +49,32 @@ export function computeHoldbackSplit(
   return { immediateMinor, holdbackMinor };
 }
 
+export const BASE_MAINNET_CHAIN_ID = 8453;
+export const BASE_MAINNET_USDC_ADDRESS = '0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913';
+export const BASE_MAINNET_EXPLORER_URL = 'https://basescan.org';
+
 /**
- * Formats integer minor units as human-readable currency (e.g., 65000 USD -> "$650.00").
+ * Exact integer conversion from LID minor units (cents, 2 decimals) to
+ * ERC-20 USDC atomic units (6 decimals): 1 cent = 10,000 micro-USDC.
+ */
+export function centsToUsdcAtomic(amountMinor: number): bigint {
+  assertMinorUnits(amountMinor, 'amountMinor');
+  return BigInt(amountMinor) * 10_000n;
+}
+
+/**
+ * Formats integer minor units as human-readable currency (e.g., 65000 USD -> "$650.00", 65000 USDC -> "650.00 USDC").
  */
 export function formatMinorUnits(amountMinor: number, currency = 'USD'): string {
   const sign = amountMinor < 0 ? '-' : '';
   const abs = Math.abs(amountMinor);
   const major = Math.floor(abs / 100);
   const minor = String(abs % 100).padStart(2, '0');
-  const symbol = currency === 'USD' ? '$' : `${currency} `;
-  return `${sign}${symbol}${major.toLocaleString('en-US')}.${minor}`;
+  if (currency === 'USD') {
+    return `${sign}$${major.toLocaleString('en-US')}.${minor}`;
+  }
+  if (currency === 'USDC') {
+    return `${sign}${major.toLocaleString('en-US')}.${minor} USDC`;
+  }
+  return `${sign}${currency} ${major.toLocaleString('en-US')}.${minor}`;
 }
