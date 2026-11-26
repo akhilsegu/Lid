@@ -10,6 +10,7 @@
     "preview": "vite preview --port 5173"
   },
   "dependencies": {
+    "@coinbase/wallet-sdk": "^4.4.0",
     "@lid/protocol": "workspace:*"
   },
   "devDependencies": {

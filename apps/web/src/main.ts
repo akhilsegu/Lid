@@ -1,7 +1,7 @@
 import './styles.css';
 import { apiRequest, showToast } from './api.js';
 import { loadSession, saveSession, type PrincipalSession } from './state.js';
-import { connectBaseWallet, getConnectedWallet, shortAddress } from './wallet.js';
+import { getConnectedWallet, openWalletPickerModal, shortAddress } from './wallet.js';
 import { renderPrincipalView } from './views/principal.js';
 import { renderCreateOrgView } from './views/create-org.js';
 import { renderTasksAndAgentsView } from './views/tasks.js';
@@ -130,12 +130,19 @@ async function render(): Promise<void> {
   root.querySelector('#tab-tasks')?.addEventListener('click', () => navigate('#tasks'));
   root.querySelector('#btn-top-seed')?.addEventListener('click', () => void seedDemo());
   root.querySelector('#btn-connect-wallet')?.addEventListener('click', async () => {
-    try {
-      const w = await connectBaseWallet();
-      showToast(`Connected Base Mainnet (${shortAddress(w.address)} · ${w.usdcBalanceFormatted})`, 'success');
+    const before = getConnectedWallet();
+    const after = await openWalletPickerModal(() => {
+      void render();
+    });
+    if (!before && after) {
+      showToast(
+        `Connected ${after.walletName} (${shortAddress(after.address)} · ${after.usdcBalanceFormatted})`,
+        'success',
+      );
       await render();
-    } catch (err) {
-      showToast((err as Error).message, 'error');
+    } else if (before && !after) {
+      showToast('Wallet disconnected.', 'info');
+      await render();
     }
   });
 
