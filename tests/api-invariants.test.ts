@@ -356,6 +356,35 @@ describe('@lid/api — Mandatory Safety Invariants & Burst Pipe E2E', () => {
     expect(ledgerAfter.disputedMinor).toBe(5_000);
     expect(ledgerAfter.balanced).toBe(true);
 
+    // Unauthorized caller cannot resolve dispute
+    const badResolve = await h.request('POST', `/v1/tasks/${task2Id}/dispute/resolve`, {
+      principalToken: 'lid_ptok_fake',
+      body: { resolution: 'RELEASE_WORKER', reason: 'Attempted unauthorized release' },
+    });
+    expect(badResolve.status).toBe(403);
+
+    // Returning Principal credential verification works & rejects bad token
+    const badVerify = await h.request('POST', `/v1/principals/${pri.principal.id}/verify`, {
+      principalToken: 'lid_ptok_wrong',
+    });
+    expect(badVerify.status).toBe(401);
+    const goodVerify = await h.request('POST', `/v1/principals/${pri.principal.id}/verify`, {
+      principalToken: pri.authToken,
+    });
+    expect(goodVerify.status).toBe(200);
+    expect(goodVerify.data.verified).toBe(true);
+
+    // Authenticated Principal resolves dispute in Principal's favor -> REFUND $50 & org auto-closes
+    const resolved = await h.request('POST', `/v1/tasks/${task2Id}/dispute/resolve`, {
+      principalToken: pri.authToken,
+      body: { resolution: 'REFUND_PRINCIPAL', reason: 'Confirmed leak; refunding warranty holdback' },
+    });
+    expect(resolved.status).toBe(200);
+    expect(resolved.data.balances.disputedMinor).toBe(0);
+    expect(resolved.data.balances.refundedMinor).toBe(5_000);
+    expect(resolved.data.balances.releasedMinor).toBe(15_000);
+    expect(resolved.data.balances.balanced).toBe(true);
+
     h.db.close();
   });
 });

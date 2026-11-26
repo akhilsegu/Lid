@@ -10,6 +10,7 @@ import {
   ApproveTaskRequestSchema,
   RejectTaskRequestSchema,
   DisputeTaskRequestSchema,
+  ResolveDisputeRequestSchema,
   CloseOrgRequestSchema,
   compileRoleDag,
   computeHoldbackSplit,
@@ -229,6 +230,17 @@ export class LidService {
       },
       budgetSummary: getPrincipalBudgetSummary(this.db, principalId),
     };
+  }
+
+  public verifyPrincipalCredentials(
+    principalId: string,
+    principalAuthToken: string | undefined,
+  ): { principal: PrincipalRecord; budgetSummary: PrincipalBudgetSummary } {
+    const info = this.getPrincipal(principalId);
+    if (!this.isValidPrincipalAuth(principalId, principalAuthToken)) {
+      throw new LidError('UNAUTHORIZED', 'Invalid Principal ID or authorization token', 401);
+    }
+    return info;
   }
 
   public updatePrincipalBudget(
@@ -1882,6 +1894,108 @@ export class LidService {
       return {
         disputeEntry: entry,
         balances: getOrgEscrowBalances(this.db, taskRow.org_id),
+      };
+    });
+  }
+
+  public resolveDispute(
+    taskId: string,
+    principalAuthToken: string | undefined,
+    rawInput: unknown,
+  ) {
+    const parsed = ResolveDisputeRequestSchema.safeParse(rawInput);
+    if (!parsed.success) {
+      throw new LidError('VALIDATION_ERROR', parsed.error.message, 400, {
+        issues: parsed.error.issues,
+      });
+    }
+    const input = parsed.data;
+    const nowIso = this.nowIso();
+
+    const precheck = this.db.sqlite
+      .prepare(
+        `SELECT t.id, t.org_id, o.principal_id
+         FROM tasks t INNER JOIN organizations o ON o.id = t.org_id WHERE t.id = ?`,
+      )
+      .get(taskId) as { id: string; org_id: string; principal_id: string } | undefined;
+
+    if (!precheck) {
+      throw new LidError('NOT_FOUND', `Task "${taskId}" not found`, 404);
+    }
+    this.assertPrincipalAuth(precheck.principal_id, principalAuthToken, precheck.org_id, taskId);
+
+    return this.db.transaction(() => {
+      const activeDispute = this.db.sqlite
+        .prepare(
+          `SELECT d.id, d.org_id, d.task_id, d.submission_id, d.participant_id, d.currency,
+                  (d.amount_minor - COALESCE((
+                    SELECT SUM(c.amount_minor) FROM escrow_ledger c WHERE c.parent_entry_id = d.id
+                  ), 0)) AS remaining_minor
+           FROM escrow_ledger d
+           WHERE d.task_id = ? AND d.entry_type = 'DISPUTE_HOLD'
+           ORDER BY d.created_at DESC LIMIT 1`,
+        )
+        .get(taskId) as
+        | {
+            id: string;
+            org_id: string;
+            task_id: string;
+            submission_id: string | null;
+            participant_id: string | null;
+            currency: string;
+            remaining_minor: number;
+          }
+        | undefined;
+
+      if (!activeDispute || Number(activeDispute.remaining_minor) <= 0) {
+        throw new LidError(
+          'NOT_FOUND',
+          `No active DISPUTE_HOLD with remaining balance found for task "${taskId}"`,
+          404,
+        );
+      }
+
+      const remainingMinor = Number(activeDispute.remaining_minor);
+      const entryType = input.resolution === 'REFUND_PRINCIPAL' ? 'REFUND' : 'RELEASE';
+
+      const { entry } = recordLedgerEntryTx(this.db, {
+        orgId: activeDispute.org_id,
+        taskId,
+        submissionId: activeDispute.submission_id,
+        participantId: activeDispute.participant_id,
+        entryType,
+        amountMinor: remainingMinor,
+        currency: activeDispute.currency,
+        idempotencyKey:
+          input.idempotencyKey ?? `dispute-resolve:${activeDispute.id}:${input.resolution}`,
+        actorType: 'PRINCIPAL',
+        actorId: precheck.principal_id,
+        reason: `Dispute resolved (${input.resolution}): ${input.reason}`,
+        parentEntryId: activeDispute.id,
+        nowIso,
+      });
+
+      appendAuditEvent(this.db, {
+        orgId: activeDispute.org_id,
+        taskId,
+        actorType: 'PRINCIPAL',
+        actorId: precheck.principal_id,
+        eventType: 'DISPUTE_RESOLVED',
+        details: {
+          disputeEntryId: activeDispute.id,
+          resolutionEntryId: entry.id,
+          resolution: input.resolution,
+          amountMinor: remainingMinor,
+          reason: input.reason,
+        },
+        nowIso,
+      });
+
+      this.maybeAutoCloseOrgTx(activeDispute.org_id, nowIso);
+
+      return {
+        resolutionEntry: entry,
+        balances: getOrgEscrowBalances(this.db, activeDispute.org_id),
       };
     });
   }

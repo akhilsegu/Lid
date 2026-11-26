@@ -74,5 +74,17 @@ export function createTaskRoutes(service: LidService): Hono {
     return c.json(result, 201);
   });
 
+  app.post('/:id/dispute/resolve', async (c) => {
+    const id = c.req.param('id');
+    const principalAuthToken = c.req.header('x-principal-token');
+    const idempotencyKey = c.req.header('idempotency-key');
+    const body = await c.req.json();
+    const result = service.resolveDispute(id, principalAuthToken, {
+      ...body,
+      ...(idempotencyKey ? { idempotencyKey } : {}),
+    });
+    return c.json(result);
+  });
+
   return app;
 }

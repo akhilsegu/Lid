@@ -321,6 +321,13 @@ export const DisputeTaskRequestSchema = z.object({
 });
 export type DisputeTaskRequest = z.infer<typeof DisputeTaskRequestSchema>;
 
+export const ResolveDisputeRequestSchema = z.object({
+  resolution: z.enum(['REFUND_PRINCIPAL', 'RELEASE_WORKER']),
+  reason: z.string().min(1).max(500),
+  idempotencyKey: z.string().min(1).max(255).optional(),
+});
+export type ResolveDisputeRequest = z.infer<typeof ResolveDisputeRequestSchema>;
+
 export const CloseOrgRequestSchema = z.object({
   reason: z.string().min(1).max(500).default('Closed by principal'),
   idempotencyKey: z.string().min(1).max(255).optional(),

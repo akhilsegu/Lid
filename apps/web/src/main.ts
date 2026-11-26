@@ -1,24 +1,16 @@
 import './styles.css';
-import { apiRequest } from './api.js';
-import { renderPrincipalView, type PrincipalSession } from './views/principal.js';
+import { apiRequest, showToast } from './api.js';
+import { loadSession, saveSession, type PrincipalSession } from './state.js';
+import { renderPrincipalView } from './views/principal.js';
+import { renderCreateOrgView } from './views/create-org.js';
+import { renderTasksAndAgentsView } from './views/tasks.js';
 import { renderWorkerView } from './views/worker.js';
 
-const STORAGE_KEY = 'lid_v01_session';
-
-type ActiveRoute = { kind: 'principal' } | { kind: 'worker'; token: string | null };
-
-function loadSession(): PrincipalSession | null {
-  try {
-    const raw = sessionStorage.getItem(STORAGE_KEY);
-    return raw ? (JSON.parse(raw) as PrincipalSession) : null;
-  } catch {
-    return null;
-  }
-}
-
-function saveSession(session: PrincipalSession): void {
-  sessionStorage.setItem(STORAGE_KEY, JSON.stringify(session));
-}
+type ActiveRoute =
+  | { kind: 'principal' }
+  | { kind: 'create' }
+  | { kind: 'tasks' }
+  | { kind: 'worker'; token: string | null };
 
 function parseRoute(): ActiveRoute {
   const hash = window.location.hash;
@@ -26,38 +18,64 @@ function parseRoute(): ActiveRoute {
     const parts = hash.split('/');
     return { kind: 'worker', token: parts[1] ? decodeURIComponent(parts[1]) : null };
   }
+  if (hash === '#create') return { kind: 'create' };
+  if (hash === '#tasks') return { kind: 'tasks' };
+  if (hash === '#principal') return { kind: 'principal' };
+
   const path = window.location.pathname;
   if (path.startsWith('/worker/')) {
     return { kind: 'worker', token: decodeURIComponent(path.slice('/worker/'.length)) };
   }
+  if (path === '/worker') return { kind: 'worker', token: null };
+  if (path === '/create') return { kind: 'create' };
+  if (path === '/tasks') return { kind: 'tasks' };
   return { kind: 'principal' };
 }
 
-let session = loadSession();
+function navigate(hash: string) {
+  if (window.location.pathname !== '/') {
+    window.history.pushState({}, '', `/${hash}`);
+    void render();
+  } else {
+    window.location.hash = hash;
+  }
+}
+
+let session: PrincipalSession | null = loadSession();
+
+function setSession(next: PrincipalSession | null) {
+  session = next;
+  saveSession(next);
+}
 
 const root = document.querySelector<HTMLDivElement>('#app')!;
 
 async function seedDemo(): Promise<void> {
-  const seeded = await apiRequest<{
-    principal: { id: string };
-    principalAuthToken: string;
-    organization: { id: string };
-    participants: { plumber: { id: string } };
-    plumberWorkerLinkToken: string | null;
-    samplePhotoSha256: string;
-  }>('POST', '/v1/maintenance/seed-burst-pipe');
+  try {
+    const seeded = await apiRequest<{
+      principal: { id: string; name: string };
+      principalAuthToken: string;
+      organization: { id: string };
+      participants: { plumber: { id: string } };
+      plumberWorkerLinkToken: string | null;
+      samplePhotoSha256: string;
+    }>('POST', '/v1/maintenance/seed-burst-pipe');
 
-  session = {
-    principalId: seeded.principal.id,
-    principalAuthToken: seeded.principalAuthToken,
-    orgId: seeded.organization.id,
-    plumberParticipantId: seeded.participants.plumber.id,
-    plumberWorkerLinkToken: seeded.plumberWorkerLinkToken ?? undefined,
-    samplePhotoSha256: seeded.samplePhotoSha256,
-  };
-  saveSession(session);
-  window.location.hash = '#principal';
-  await render();
+    setSession({
+      principalId: seeded.principal.id,
+      principalAuthToken: seeded.principalAuthToken,
+      principalName: seeded.principal.name,
+      activeOrgId: seeded.organization.id,
+      plumberParticipantId: seeded.participants.plumber.id,
+      plumberWorkerLinkToken: seeded.plumberWorkerLinkToken ?? undefined,
+      samplePhotoSha256: seeded.samplePhotoSha256,
+    });
+    showToast('Burst Pipe ($650 cap) demo seeded!', 'success');
+    navigate('#principal');
+    await render();
+  } catch (err) {
+    showToast((err as Error).message, 'error');
+  }
 }
 
 async function render(): Promise<void> {
@@ -66,17 +84,23 @@ async function render(): Promise<void> {
   root.innerHTML = `
     <header class="topbar">
       <div class="topbar-inner">
-        <div class="brand">
+        <div id="brand-home" class="brand" role="button" tabindex="0">
           <div class="brand-mark">LID</div>
           <div>
-            <div class="brand-title">LID v0.1 Protocol</div>
+            <div class="brand-title">LID v0.1</div>
             <div class="brand-sub">Deterministic Verification &amp; Escrow</div>
           </div>
         </div>
 
-        <nav class="nav-tabs" aria-label="Console Views">
+        <nav class="nav-tabs" aria-label="Primary Navigation">
           <button id="tab-principal" class="nav-tab ${route.kind === 'principal' ? 'active' : ''}" type="button">
             Principal Console
+          </button>
+          <button id="tab-create" class="nav-tab ${route.kind === 'create' ? 'active' : ''}" type="button">
+            New Org
+          </button>
+          <button id="tab-tasks" class="nav-tab ${route.kind === 'tasks' ? 'active' : ''}" type="button">
+            Open Tasks &amp; MCP
           </button>
           <button id="tab-worker" class="nav-tab ${route.kind === 'worker' ? 'active' : ''}" type="button">
             1-Tap Worker Link
@@ -85,7 +109,7 @@ async function render(): Promise<void> {
 
         <div class="topbar-actions">
           <button id="btn-top-seed" class="btn btn-primary btn-sm" type="button">
-            New Burst Pipe Demo
+            Burst Pipe Demo
           </button>
         </div>
       </div>
@@ -93,12 +117,13 @@ async function render(): Promise<void> {
     <div id="view-outlet"></div>
   `;
 
-  root.querySelector('#tab-principal')?.addEventListener('click', () => {
-    window.location.hash = '#principal';
-  });
+  root.querySelector('#brand-home')?.addEventListener('click', () => navigate('#principal'));
+  root.querySelector('#tab-principal')?.addEventListener('click', () => navigate('#principal'));
+  root.querySelector('#tab-create')?.addEventListener('click', () => navigate('#create'));
+  root.querySelector('#tab-tasks')?.addEventListener('click', () => navigate('#tasks'));
   root.querySelector('#tab-worker')?.addEventListener('click', () => {
     const token = session?.plumberWorkerLinkToken;
-    window.location.hash = token ? `#worker/${encodeURIComponent(token)}` : '#worker';
+    navigate(token ? `#worker/${encodeURIComponent(token)}` : '#worker');
   });
   root.querySelector('#btn-top-seed')?.addEventListener('click', () => {
     void seedDemo();
@@ -108,26 +133,35 @@ async function render(): Promise<void> {
 
   if (route.kind === 'worker') {
     await renderWorkerView(outlet, route.token ?? session?.plumberWorkerLinkToken ?? null, session, {
-      onBackToPrincipal: () => {
-        window.location.hash = '#principal';
-      },
-      onSetWorkerToken: (token) => {
-        window.location.hash = `#worker/${encodeURIComponent(token)}`;
-      },
+      onBackToPrincipal: () => navigate('#principal'),
+      onSetWorkerToken: (token) => navigate(`#worker/${encodeURIComponent(token)}`),
       onSeedDemo: seedDemo,
     });
+  } else if (route.kind === 'create') {
+    renderCreateOrgView(outlet, session, {
+      onOrgCreated: (orgId) => {
+        if (session) setSession({ ...session, activeOrgId: orgId });
+        navigate('#principal');
+      },
+      onGoToPrincipal: () => navigate('#principal'),
+    });
+  } else if (route.kind === 'tasks') {
+    await renderTasksAndAgentsView(outlet, { onRefresh: render });
   } else {
     await renderPrincipalView(outlet, session, {
+      onSetSession: setSession,
       onSeedDemo: seedDemo,
-      onOpenWorkerLink: (token) => {
-        window.location.hash = `#worker/${encodeURIComponent(token)}`;
-      },
+      onOpenWorkerLink: (token) => navigate(`#worker/${encodeURIComponent(token)}`),
+      onNavigateCreateOrg: () => navigate('#create'),
       onRefresh: render,
     });
   }
 }
 
 window.addEventListener('hashchange', () => {
+  void render();
+});
+window.addEventListener('popstate', () => {
   void render();
 });
 

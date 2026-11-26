@@ -1,5 +1,6 @@
 import { Hono } from 'hono';
 import { cors } from 'hono/cors';
+import { bodyLimit } from 'hono/body-limit';
 import { LidError } from '@lid/protocol';
 import { createLidDatabase, type LidDatabase } from '@lid/db';
 import { LidService } from './service.js';
@@ -25,6 +26,22 @@ export function createLidApp(options: CreateLidAppOptions = {}) {
 
   const app = new Hono();
   app.use('*', cors());
+  app.use('*', async (c, next) => {
+    await next();
+    c.header('X-Content-Type-Options', 'nosniff');
+    c.header('Referrer-Policy', 'no-referrer');
+  });
+  app.use(
+    '/v1/*',
+    bodyLimit({
+      maxSize: 1024 * 1024, // 1 MiB max JSON body
+      onError: (c) =>
+        c.json(
+          { error: { code: 'VALIDATION_ERROR', message: 'Request payload exceeds 1 MiB limit' } },
+          413,
+        ),
+    }),
+  );
 
   app.onError((err, c) => {
     if (err instanceof LidError) {
