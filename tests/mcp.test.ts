@@ -242,4 +242,88 @@ describe('@lid/mcp — Native MCP Server Tools, Remote HTTP /mcp & Safety Enforc
 
     db.close();
   });
+
+  it('serves the full Agent-Readable Discovery Suite (/llms.txt, /openapi.json, /.well-known/agent.json, /robots.txt, /sitemap.xml)', async () => {
+    const { app, db } = createLidApp({ dbPath: ':memory:' });
+    const proxyHeaders = {
+      'x-forwarded-proto': 'https',
+      'x-forwarded-host': 'lid-v01.onrender.com',
+    };
+
+    // 1. /llms.txt
+    const llmsRes = await app.fetch(
+      new Request('http://127.0.0.1:3001/llms.txt', { headers: proxyHeaders }),
+    );
+    expect(llmsRes.status).toBe(200);
+    expect(llmsRes.headers.get('content-type')).toContain('text/markdown');
+    const llmsText = await llmsRes.text();
+    expect(llmsText).toContain('https://lid-v01.onrender.com/mcp');
+    expect(llmsText).toContain('https://lid-v01.onrender.com/openapi.json');
+    expect(llmsText).toContain('0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913');
+    expect(llmsText).toContain('register_participant');
+
+    // 2. /openapi.json
+    const openApiRes = await app.fetch(
+      new Request('http://127.0.0.1:3001/openapi.json', { headers: proxyHeaders }),
+    );
+    expect(openApiRes.status).toBe(200);
+    const openApi = (await openApiRes.json()) as any;
+    expect(openApi.openapi).toBe('3.1.0');
+    expect(openApi.servers[0].url).toBe('https://lid-v01.onrender.com');
+    expect(openApi.components.securitySchemes.PrincipalToken.name).toBe('x-principal-token');
+    expect(openApi.paths['/v1/tasks/open']).toBeDefined();
+    expect(openApi.paths['/v1/participants']).toBeDefined();
+    expect(openApi.paths['/v1/orgs']).toBeDefined();
+    expect(openApi.paths['/v1/defi/config']).toBeDefined();
+
+    // 3. /.well-known/agent.json (A2A Agent Card)
+    const agentCardRes = await app.fetch(
+      new Request('http://127.0.0.1:3001/.well-known/agent.json', { headers: proxyHeaders }),
+    );
+    expect(agentCardRes.status).toBe(200);
+    const agentCard = (await agentCardRes.json()) as any;
+    expect(agentCard.url).toBe('https://lid-v01.onrender.com');
+    expect(agentCard.documentationUrl).toBe('https://lid-v01.onrender.com/llms.txt');
+    expect(agentCard.settlement.defi.chainId).toBe(8453);
+    expect(agentCard.interfaces.map((i: { type: string }) => i.type)).toEqual(
+      expect.arrayContaining(['mcp', 'openapi', 'lid-manifest', 'llms-txt']),
+    );
+
+    // 4. /.well-known/lid.json cross-links
+    const lidManifestRes = await app.fetch(
+      new Request('http://127.0.0.1:3001/.well-known/lid.json', { headers: proxyHeaders }),
+    );
+    expect(lidManifestRes.status).toBe(200);
+    const lidManifest = (await lidManifestRes.json()) as any;
+    expect(lidManifest.endpoints.llmsTxt).toBe('https://lid-v01.onrender.com/llms.txt');
+    expect(lidManifest.endpoints.openApi).toBe('https://lid-v01.onrender.com/openapi.json');
+    expect(lidManifest.endpoints.agentCard).toBe('https://lid-v01.onrender.com/.well-known/agent.json');
+    expect(lidManifest.defi.chainId).toBe(8453);
+
+    // 5. /robots.txt
+    const robotsRes = await app.fetch(
+      new Request('http://127.0.0.1:3001/robots.txt', { headers: proxyHeaders }),
+    );
+    expect(robotsRes.status).toBe(200);
+    expect(robotsRes.headers.get('content-type')).toContain('text/plain');
+    const robotsText = await robotsRes.text();
+    expect(robotsText).toContain('User-agent: GPTBot');
+    expect(robotsText).toContain('User-agent: ClaudeBot');
+    expect(robotsText).toContain('User-agent: PerplexityBot');
+    expect(robotsText).toContain('Disallow: /worker/');
+    expect(robotsText).toContain('Sitemap: https://lid-v01.onrender.com/sitemap.xml');
+
+    // 6. /sitemap.xml
+    const sitemapRes = await app.fetch(
+      new Request('http://127.0.0.1:3001/sitemap.xml', { headers: proxyHeaders }),
+    );
+    expect(sitemapRes.status).toBe(200);
+    expect(sitemapRes.headers.get('content-type')).toContain('application/xml');
+    const sitemapXml = await sitemapRes.text();
+    expect(sitemapXml).toContain('<loc>https://lid-v01.onrender.com/llms.txt</loc>');
+    expect(sitemapXml).toContain('<loc>https://lid-v01.onrender.com/openapi.json</loc>');
+    expect(sitemapXml).toContain('<loc>https://lid-v01.onrender.com/.well-known/agent.json</loc>');
+
+    db.close();
+  });
 });

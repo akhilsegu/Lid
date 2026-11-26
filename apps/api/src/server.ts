@@ -29,7 +29,13 @@ if (existsSync(indexHtmlPath)) {
 
   const indexHtml = readFileSync(indexHtmlPath, 'utf8');
   for (const spaRoute of ['/', '/worker', '/worker/*', '/tasks', '/create']) {
-    app.get(spaRoute, (c) => c.html(indexHtml));
+    app.get(spaRoute, (c) => {
+      c.header(
+        'Link',
+        '</llms.txt>; rel="alternate"; type="text/markdown", </openapi.json>; rel="describedby"; type="application/json", </.well-known/agent.json>; rel="agent-card"; type="application/json", </.well-known/lid.json>; rel="manifest"; type="application/json"',
+      );
+      return c.html(indexHtml);
+    });
   }
 }
 

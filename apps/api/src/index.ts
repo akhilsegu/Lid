@@ -10,6 +10,7 @@ import { createOrgRoutes } from './routes/orgs.js';
 import { createTaskRoutes } from './routes/tasks.js';
 import { createMaintenanceRoutes } from './routes/maintenance.js';
 import { registerRemoteMcpAndDiscovery } from './routes/mcp.js';
+import { registerAgentDiscoverySuite } from './routes/discovery.js';
 import { getBaseDefiConfig, type BaseUsdcVerifierFn } from './defi.js';
 
 export * from './service.js';
@@ -103,6 +104,9 @@ export function createLidApp(options: CreateLidAppOptions = {}) {
 
   // Remote Streamable HTTP MCP endpoint (/mcp) & /.well-known/lid.json agent manifest
   registerRemoteMcpAndDiscovery(app);
+
+  // Agent-Readable Discovery Suite (/llms.txt, /openapi.json, /.well-known/agent.json, /robots.txt, /sitemap.xml)
+  registerAgentDiscoverySuite(app);
 
   return { app, service, db };
 }
