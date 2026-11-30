@@ -84,7 +84,7 @@ Exposed MCP tools:
 
 ## Deployment
 
-When built (`pnpm build`), `@lid/api` serves both the `/v1/*` REST API and the built `@lid/web` UI as a single unified service (`pnpm start`, port `3001`):
+When built (`pnpm build`), `@lid/api` serves both the `/v1/*` REST API and the built `@lid/web` UI as a single unified service (`pnpm start:api`, port `3001`), while `pnpm start` launches the stdio MCP server (`apps/mcp/dist/cli.js`):
 
 - **Docker**: `docker build -t lid-v01 . && docker run -p 3001:3001 -v lid_data:/data lid-v01`
 - **Render**: Connect `lokesh1011/Lid` via Blueprint ([`render.yaml`](./render.yaml)).
