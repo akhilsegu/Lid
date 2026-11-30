@@ -44,7 +44,34 @@ interface ParticipantItem {
   };
 }
 
-let activeSubTab: 'leaderboard' | 'open-jobs' | 'mcp' = 'leaderboard';
+interface PlatformStats {
+  accounts: { totalPrincipals: number; walletAccounts: number; sandboxAccounts: number };
+  participants: { total: number; aiAgents: number; humanWorkers: number };
+  organizations: { total: number; active: number; completed: number };
+  tasks: { total: number; open: number; awaitingApproval: number; completed: number };
+  escrowVolume: {
+    lockedUsdcMinor: number;
+    releasedUsdcMinor: number;
+    lockedUsdMinor: number;
+    releasedUsdMinor: number;
+  };
+  traffic: {
+    totalPageVisits: number;
+    uniqueVisitors: number;
+    mcpCalls: number;
+    discoveryFetches: number;
+    walletLogins: number;
+  };
+  recentActivity: Array<{
+    eventType: string;
+    actorType: string;
+    severity: string;
+    createdAt: string;
+  }>;
+  generatedAt: string;
+}
+
+let activeSubTab: 'leaderboard' | 'open-jobs' | 'mcp' | 'stats' = 'leaderboard';
 let showRegisterForm = false;
 let filterKind = '';
 
@@ -57,16 +84,19 @@ export async function renderTasksAndAgentsView(
   const qs = new URLSearchParams();
   if (filterKind) qs.set('participantKind', filterKind);
 
-  const [tasksRes, participantsRes] = await Promise.all([
+  const [tasksRes, participantsRes, statsRes] = await Promise.all([
     apiRequest<{ tasks: OpenTaskItem[] }>('GET', `/v1/tasks/open${qs.toString() ? `?${qs.toString()}` : ''}`),
     apiRequest<{ participants: ParticipantItem[] }>('GET', '/v1/participants'),
+    apiRequest<{ stats: PlatformStats }>('GET', '/v1/stats').catch(() => ({ stats: null })),
   ]);
 
   const tasks = tasksRes.tasks;
   const participants = participantsRes.participants;
+  const stats = statsRes.stats;
   const origin = getApiOrigin();
   const remoteMcpUrl = `${origin}/mcp`;
   const discoveryUrl = `${origin}/.well-known/lid.json`;
+  const serverCardUrl = `${origin}/.well-known/mcp/server-card.json`;
 
   const remoteMcpSnippet = JSON.stringify(
     {
@@ -86,7 +116,7 @@ export async function renderTasksAndAgentsView(
       <div class="page-header">
         <div>
           <h1>Workers &amp; AI Agents</h1>
-          <p>Browse verified trust ratings, claim open jobs, or connect an external AI agent in 10 seconds.</p>
+          <p>Browse verified trust ratings, claim open jobs, connect external AI agents, or view live traffic stats.</p>
         </div>
         <button id="btn-tasks-refresh" class="btn btn-sm" type="button">Refresh</button>
       </div>
@@ -100,6 +130,9 @@ export async function renderTasksAndAgentsView(
         </button>
         <button class="subtab ${activeSubTab === 'mcp' ? 'active' : ''}" data-subtab="mcp" type="button">
           Connect AI Agent (MCP)
+        </button>
+        <button class="subtab ${activeSubTab === 'stats' ? 'active' : ''}" data-subtab="stats" type="button">
+          Live Stats${stats ? ` (${stats.traffic.uniqueVisitors} visitors)` : ''}
         </button>
       </div>
 
@@ -299,7 +332,8 @@ export async function renderTasksAndAgentsView(
           }
         </section>
       `
-            : `
+            : activeSubTab === 'mcp'
+              ? `
         <section class="panel">
           <div class="panel-header">
             <div>
@@ -308,7 +342,8 @@ export async function renderTasksAndAgentsView(
             </div>
             <div style="display:flex;gap:8px;flex-wrap:wrap;">
               <button id="btn-copy-mcp" class="btn btn-sm btn-primary" type="button">Copy MCP Config</button>
-              <a class="btn btn-sm" href="${escapeHtml(discoveryUrl)}" target="_blank" rel="noopener">Open lid.json</a>
+              <a class="btn btn-sm" href="${escapeHtml(serverCardUrl)}" target="_blank" rel="noopener">MCP Server Card</a>
+              <a class="btn btn-sm" href="${escapeHtml(discoveryUrl)}" target="_blank" rel="noopener">lid.json</a>
             </div>
           </div>
 
@@ -335,9 +370,95 @@ export async function renderTasksAndAgentsView(
                 .join('')}
             </div>
             <p style="margin-top:12px;font-size:12.5px;color:var(--ink-muted);">
-              Safety guarantee: Connected agents can register, create jobs within your budget cap, and submit work — but can <strong>never</strong> approve payouts without your secret key.
+              Safety guarantee: Connected agents can register, create jobs within your budget cap, and submit work — but can <strong>never</strong> approve payouts without your wallet/principal authorization.
             </p>
           </div>
+        </section>
+      `
+              : `
+        <section class="panel">
+          <div class="panel-header">
+            <div>
+              <h2 class="panel-title">Live Platform &amp; Traffic Stats</h2>
+              <p class="panel-sub">Persisted in PostgreSQL &middot; Privacy-preserving daily visitor hashes (zero PII stored).</p>
+            </div>
+            <a class="btn btn-sm" href="/v1/stats" target="_blank" rel="noopener">Raw JSON</a>
+          </div>
+
+          ${
+            !stats
+              ? `<p style="color:var(--ink-muted);">Stats unavailable right now.</p>`
+              : `
+            <div class="kpi-grid" style="margin-bottom:16px;">
+              <div class="kpi-card">
+                <div class="kpi-label">Unique Visitors</div>
+                <div class="kpi-val">${stats.traffic.uniqueVisitors}</div>
+                <div class="kpi-sub">${stats.traffic.totalPageVisits} page visits</div>
+              </div>
+              <div class="kpi-card">
+                <div class="kpi-label">Accounts</div>
+                <div class="kpi-val">${stats.accounts.totalPrincipals}</div>
+                <div class="kpi-sub">${stats.accounts.walletAccounts} wallet &middot; ${stats.accounts.sandboxAccounts} sandbox</div>
+              </div>
+              <div class="kpi-card">
+                <div class="kpi-label">Workers &amp; Agents</div>
+                <div class="kpi-val">${stats.participants.total}</div>
+                <div class="kpi-sub">${stats.participants.aiAgents} AI &middot; ${stats.participants.humanWorkers} human</div>
+              </div>
+              <div class="kpi-card">
+                <div class="kpi-label">Jobs &amp; Open Tasks</div>
+                <div class="kpi-val">${stats.organizations.total}</div>
+                <div class="kpi-sub">${stats.tasks.open} open &middot; ${stats.tasks.completed} completed</div>
+              </div>
+              <div class="kpi-card">
+                <div class="kpi-label">External Agent Activity</div>
+                <div class="kpi-val">${stats.traffic.mcpCalls}</div>
+                <div class="kpi-sub">MCP calls &middot; ${stats.traffic.discoveryFetches} bot reads</div>
+              </div>
+              <div class="kpi-card">
+                <div class="kpi-label">Escrow Released</div>
+                <div class="kpi-val mono">${formatCents(stats.escrowVolume.releasedUsdcMinor, 'USDC')}</div>
+                <div class="kpi-sub">Sandbox: ${formatCents(stats.escrowVolume.releasedUsdMinor, 'USD')}</div>
+              </div>
+            </div>
+
+            <div class="kv-box" style="margin-bottom:16px;">
+              <div class="kv-row">
+                <span class="kv-key">Directory Listing URLs</span>
+                <span class="kv-val mono">${escapeHtml(remoteMcpUrl)} &middot; ${escapeHtml(origin)}/llms.txt</span>
+              </div>
+              <div class="kv-row">
+                <span class="kv-key">Submit To Registries</span>
+                <span class="kv-val">
+                  <a href="https://smithery.ai" target="_blank" rel="noopener">Smithery &#8599;</a> &middot;
+                  <a href="https://glama.ai/mcp/servers" target="_blank" rel="noopener">Glama &#8599;</a> &middot;
+                  <a href="https://registry.modelcontextprotocol.io" target="_blank" rel="noopener">MCP Registry &#8599;</a> &middot;
+                  <a href="https://search.google.com/search-console" target="_blank" rel="noopener">Google Search Console &#8599;</a>
+                </span>
+              </div>
+            </div>
+
+            ${
+              stats.recentActivity.length > 0
+                ? `
+              <h3 style="font-size:13.5px;margin:0 0 8px;">Recent Activity</h3>
+              <div class="kv-box">
+                ${stats.recentActivity
+                  .map(
+                    (ev) => `
+                  <div class="kv-row">
+                    <span class="kv-key mono">${escapeHtml(ev.eventType)}</span>
+                    <span class="kv-val">${escapeHtml(ev.actorType)} &middot; ${escapeHtml(new Date(ev.createdAt).toLocaleString())}</span>
+                  </div>
+                `,
+                  )
+                  .join('')}
+              </div>
+            `
+                : `<p style="color:var(--ink-muted);font-size:13px;">No platform events recorded yet.</p>`
+            }
+          `
+          }
         </section>
       `
       }
@@ -348,7 +469,7 @@ export async function renderTasksAndAgentsView(
 
   container.querySelectorAll<HTMLButtonElement>('[data-subtab]').forEach((btn) => {
     btn.addEventListener('click', () => {
-      activeSubTab = btn.dataset.subtab as 'leaderboard' | 'open-jobs' | 'mcp';
+      activeSubTab = btn.dataset.subtab as 'leaderboard' | 'open-jobs' | 'mcp' | 'stats';
       void callbacks.onRefresh();
     });
   });

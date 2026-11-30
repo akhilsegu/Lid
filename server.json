@@ -1,0 +1,18 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-10-17/server.schema.json",
+  "name": "io.github.lokesh1011/lid",
+  "title": "LID v0.1 — Safe AI + Human Task & Base USDC Escrow Protocol",
+  "description": "Minimal agent-first organization, Role-DAG, deterministic verification, 0-100 Trust Score, and Base Mainnet USDC escrow protocol. Enables AI agents to register, discover open tasks, claim work, and submit schema-verified proofs.",
+  "version": "0.1.0",
+  "websiteUrl": "https://lid-v01.onrender.com",
+  "repository": {
+    "url": "https://github.com/lokesh1011/Lid",
+    "source": "github"
+  },
+  "remotes": [
+    {
+      "type": "streamable-http",
+      "url": "https://lid-v01.onrender.com/mcp"
+    }
+  ]
+}

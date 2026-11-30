@@ -323,6 +323,34 @@ describe('@lid/mcp — Native MCP Server Tools, Remote HTTP /mcp & Safety Enforc
     expect(sitemapXml).toContain('<loc>https://lid-v01.onrender.com/llms.txt</loc>');
     expect(sitemapXml).toContain('<loc>https://lid-v01.onrender.com/openapi.json</loc>');
     expect(sitemapXml).toContain('<loc>https://lid-v01.onrender.com/.well-known/agent.json</loc>');
+    expect(sitemapXml).toContain('<loc>https://lid-v01.onrender.com/.well-known/mcp/server-card.json</loc>');
+
+    // 7. /.well-known/mcp/server-card.json (Smithery / Official MCP Registry card)
+    const cardRes = await app.fetch(
+      new Request('http://127.0.0.1:3001/.well-known/mcp/server-card.json', { headers: proxyHeaders }),
+    );
+    expect(cardRes.status).toBe(200);
+    const card = (await cardRes.json()) as any;
+    expect(card.name).toBe('io.github.lokesh1011/lid');
+    expect(card.remotes[0].url).toBe('https://lid-v01.onrender.com/mcp');
+    expect(card.tools).toContain('register_participant');
+
+    // 8. Built-in privacy-preserving visitor & agent analytics (/v1/stats/visit + /v1/stats)
+    const visitRes = await app.fetch(
+      new Request('http://127.0.0.1:3001/v1/stats/visit', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', 'user-agent': 'TestBrowser/1.0' },
+        body: JSON.stringify({ path: '/' }),
+      }),
+    );
+    expect(visitRes.status).toBe(201);
+
+    const statsRes = await app.fetch(new Request('http://127.0.0.1:3001/v1/stats'));
+    expect(statsRes.status).toBe(200);
+    const stats = ((await statsRes.json()) as any).stats;
+    expect(stats.traffic.totalPageVisits).toBe(1);
+    expect(stats.traffic.uniqueVisitors).toBe(1);
+    expect(stats.traffic.discoveryFetches).toBeGreaterThanOrEqual(4);
 
     db.close();
   });

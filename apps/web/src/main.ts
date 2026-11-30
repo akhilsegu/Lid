@@ -202,4 +202,18 @@ window.addEventListener('popstate', () => {
   void render();
 });
 
+// Privacy-preserving visit beacon (once per browser session; zero PII stored)
+try {
+  if (!sessionStorage.getItem('lid_visit_logged')) {
+    sessionStorage.setItem('lid_visit_logged', '1');
+    void fetch('/v1/stats/visit', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ path: window.location.pathname || '/' }),
+    }).catch(() => {});
+  }
+} catch {
+  // ignore storage errors
+}
+
 void render();

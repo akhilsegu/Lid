@@ -1,0 +1,10 @@
+# Smithery MCP Directory configuration for LID v0.1
+# Docs: https://smithery.ai/docs
+runtime: "container"
+startCommand:
+  type: "http"
+  url: "https://lid-v01.onrender.com/mcp"
+  configSchema:
+    type: "object"
+    properties: {}
+    required: []

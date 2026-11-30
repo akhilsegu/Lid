@@ -3383,4 +3383,167 @@ export class LidService {
       decidedAt: r.decided_at,
     };
   }
+
+  // ===========================================================================
+  // Platform Analytics & Live Traffic Stats (Privacy-Preserving, 9-Table Schema)
+  // ===========================================================================
+
+  public recordPlatformActivity(params: {
+    eventType: 'SITE_PAGE_VISIT' | 'MCP_TOOL_CALL' | 'AGENT_DISCOVERY_FETCH';
+    visitorHash: string;
+    details?: Record<string, unknown>;
+  }): void {
+    appendAuditEvent(this.db, {
+      actorType: params.eventType === 'SITE_PAGE_VISIT' ? 'VISITOR' : 'EXTERNAL_AGENT',
+      actorId: params.visitorHash,
+      eventType: params.eventType,
+      severity: 'INFO',
+      details: params.details ?? {},
+      nowIso: this.nowIso(),
+    });
+  }
+
+  public getPlatformStats() {
+    const priCounts = this.db.sqlite
+      .prepare(
+        `SELECT
+           COUNT(*) AS total,
+           COALESCE(SUM(CASE WHEN id LIKE 'pri_w_%' THEN 1 ELSE 0 END), 0) AS wallet_accounts
+         FROM principals`,
+      )
+      .get() as { total: number; wallet_accounts: number };
+
+    const parCounts = this.db.sqlite
+      .prepare(
+        `SELECT
+           COUNT(*) AS total,
+           COALESCE(SUM(CASE WHEN kind = 'AI_AGENT' THEN 1 ELSE 0 END), 0) AS ai_agents,
+           COALESCE(SUM(CASE WHEN kind = 'HUMAN_WORKER' THEN 1 ELSE 0 END), 0) AS human_workers
+         FROM participants`,
+      )
+      .get() as { total: number; ai_agents: number; human_workers: number };
+
+    const orgCounts = this.db.sqlite
+      .prepare(
+        `SELECT
+           COUNT(*) AS total,
+           COALESCE(SUM(CASE WHEN status = 'ACTIVE' THEN 1 ELSE 0 END), 0) AS active,
+           COALESCE(SUM(CASE WHEN status IN ('COMPLETED', 'CLOSED') THEN 1 ELSE 0 END), 0) AS completed
+         FROM organizations`,
+      )
+      .get() as { total: number; active: number; completed: number };
+
+    const taskCounts = this.db.sqlite
+      .prepare(
+        `SELECT
+           COUNT(*) AS total,
+           COALESCE(SUM(CASE WHEN status = 'OPEN' THEN 1 ELSE 0 END), 0) AS open,
+           COALESCE(SUM(CASE WHEN status = 'AWAITING_PRINCIPAL_APPROVAL' THEN 1 ELSE 0 END), 0) AS awaiting,
+           COALESCE(SUM(CASE WHEN status = 'COMPLETED' THEN 1 ELSE 0 END), 0) AS completed
+         FROM tasks`,
+      )
+      .get() as { total: number; open: number; awaiting: number; completed: number };
+
+    const escrowRows = this.db.sqlite
+      .prepare(
+        `SELECT currency, entry_type, COALESCE(SUM(amount_minor), 0) AS total_minor
+         FROM escrow_ledger
+         GROUP BY currency, entry_type`,
+      )
+      .all() as Array<{ currency: string; entry_type: string; total_minor: number }>;
+
+    let lockedUsdcMinor = 0;
+    let releasedUsdcMinor = 0;
+    let lockedUsdMinor = 0;
+    let releasedUsdMinor = 0;
+    for (const r of escrowRows) {
+      const amt = Number(r.total_minor);
+      if (r.currency === 'USDC') {
+        if (r.entry_type === 'LOCK') lockedUsdcMinor += amt;
+        if (r.entry_type === 'RELEASE') releasedUsdcMinor += amt;
+      } else {
+        if (r.entry_type === 'LOCK') lockedUsdMinor += amt;
+        if (r.entry_type === 'RELEASE') releasedUsdMinor += amt;
+      }
+    }
+
+    const trafficCounts = this.db.sqlite
+      .prepare(
+        `SELECT
+           COALESCE(SUM(CASE WHEN event_type = 'SITE_PAGE_VISIT' THEN 1 ELSE 0 END), 0) AS total_visits,
+           COUNT(DISTINCT CASE WHEN event_type = 'SITE_PAGE_VISIT' THEN actor_id ELSE NULL END) AS unique_visitors,
+           COALESCE(SUM(CASE WHEN event_type = 'MCP_TOOL_CALL' THEN 1 ELSE 0 END), 0) AS mcp_calls,
+           COALESCE(SUM(CASE WHEN event_type = 'AGENT_DISCOVERY_FETCH' THEN 1 ELSE 0 END), 0) AS discovery_fetches,
+           COALESCE(SUM(CASE WHEN event_type = 'WALLET_PRINCIPAL_LOGIN' THEN 1 ELSE 0 END), 0) AS wallet_logins
+         FROM audit_events`,
+      )
+      .get() as {
+      total_visits: number;
+      unique_visitors: number;
+      mcp_calls: number;
+      discovery_fetches: number;
+      wallet_logins: number;
+    };
+
+    const recentRows = this.db.sqlite
+      .prepare(
+        `SELECT event_type, actor_type, severity, created_at
+         FROM audit_events
+         ORDER BY created_at DESC, rowid DESC
+         LIMIT 12`,
+      )
+      .all() as Array<{
+      event_type: string;
+      actor_type: string;
+      severity: string;
+      created_at: string;
+    }>;
+
+    const totalPrincipals = Number(priCounts.total);
+    const walletAccounts = Number(priCounts.wallet_accounts);
+
+    return {
+      accounts: {
+        totalPrincipals,
+        walletAccounts,
+        sandboxAccounts: Math.max(0, totalPrincipals - walletAccounts),
+      },
+      participants: {
+        total: Number(parCounts.total),
+        aiAgents: Number(parCounts.ai_agents),
+        humanWorkers: Number(parCounts.human_workers),
+      },
+      organizations: {
+        total: Number(orgCounts.total),
+        active: Number(orgCounts.active),
+        completed: Number(orgCounts.completed),
+      },
+      tasks: {
+        total: Number(taskCounts.total),
+        open: Number(taskCounts.open),
+        awaitingApproval: Number(taskCounts.awaiting),
+        completed: Number(taskCounts.completed),
+      },
+      escrowVolume: {
+        lockedUsdcMinor,
+        releasedUsdcMinor,
+        lockedUsdMinor,
+        releasedUsdMinor,
+      },
+      traffic: {
+        totalPageVisits: Number(trafficCounts.total_visits),
+        uniqueVisitors: Number(trafficCounts.unique_visitors),
+        mcpCalls: Number(trafficCounts.mcp_calls),
+        discoveryFetches: Number(trafficCounts.discovery_fetches),
+        walletLogins: Number(trafficCounts.wallet_logins),
+      },
+      recentActivity: recentRows.map((r) => ({
+        eventType: r.event_type,
+        actorType: r.actor_type,
+        severity: r.severity,
+        createdAt: r.created_at,
+      })),
+      generatedAt: this.nowIso(),
+    };
+  }
 }

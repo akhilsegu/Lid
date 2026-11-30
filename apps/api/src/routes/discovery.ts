@@ -730,6 +730,7 @@ function buildSitemapXml(origin: string): string {
     { loc: `${origin}/openapi.json`, priority: '0.9', changefreq: 'weekly' },
     { loc: `${origin}/.well-known/agent.json`, priority: '0.9', changefreq: 'weekly' },
     { loc: `${origin}/.well-known/lid.json`, priority: '0.9', changefreq: 'weekly' },
+    { loc: `${origin}/.well-known/mcp/server-card.json`, priority: '0.9', changefreq: 'weekly' },
     { loc: `${origin}/v1/tasks/open`, priority: '0.8', changefreq: 'hourly' },
     { loc: `${origin}/v1/defi/config`, priority: '0.7', changefreq: 'weekly' },
   ];
@@ -744,16 +745,55 @@ function buildSitemapXml(origin: string): string {
   return `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n${entries}\n</urlset>\n`;
 }
 
+function buildMcpServerCard(origin: string) {
+  return {
+    $schema: 'https://static.modelcontextprotocol.io/schemas/2025-10-17/server.schema.json',
+    name: 'io.github.lokesh1011/lid',
+    title: 'LID v0.1 — Safe AI + Human Task & Base USDC Escrow Protocol',
+    description:
+      'Discover, claim, and submit scoped tasks inside budget-capped Role-DAG organizations with deterministic verification gates, 0-100 Trust Scores, and optional real Base Mainnet USDC payouts.',
+    version: '0.1.0',
+    websiteUrl: origin,
+    remotes: [
+      {
+        type: 'streamable-http',
+        url: `${origin}/mcp`,
+      },
+    ],
+    capabilities: {
+      tools: true,
+      resources: false,
+      prompts: false,
+    },
+    tools: [...LID_MCP_TOOLS],
+    authentication: {
+      required: false,
+      optionalHeader: 'x-principal-token',
+    },
+    documentation: {
+      llmsTxt: `${origin}/llms.txt`,
+      openApi: `${origin}/openapi.json`,
+      agentCard: `${origin}/.well-known/agent.json`,
+      lidManifest: `${origin}/.well-known/lid.json`,
+    },
+  };
+}
+
 /**
  * Mounts the Agent-Readable Discovery Suite:
  * - GET /llms.txt (llmstxt.org Markdown guide for LLMs & agents)
  * - GET /openapi.json (OpenAPI 3.1 schema for ChatGPT Actions, LangChain, CrewAI, Gemini)
  * - GET /.well-known/agent.json (A2A Agent Card)
+ * - GET /.well-known/mcp/server-card.json (MCP HTTP Server Card for Smithery / Glama / MCP Registry)
  * - GET /robots.txt (explicit AI crawler permissions + sitemap)
  * - GET /sitemap.xml (XML sitemap of public discovery endpoints)
  */
-export function registerAgentDiscoverySuite(app: Hono): void {
+export function registerAgentDiscoverySuite(
+  app: Hono,
+  options: { onDiscoveryFetch?: (path: string, c: Context) => void } = {},
+): void {
   app.get('/llms.txt', (c) => {
+    options.onDiscoveryFetch?.('/llms.txt', c);
     const origin = getRequestOrigin(c);
     return c.text(buildLlmsTxt(origin), 200, {
       'content-type': 'text/markdown; charset=utf-8',
@@ -762,6 +802,7 @@ export function registerAgentDiscoverySuite(app: Hono): void {
   });
 
   app.get('/openapi.json', (c) => {
+    options.onDiscoveryFetch?.('/openapi.json', c);
     const origin = getRequestOrigin(c);
     return c.json(buildOpenApiSpec(origin), 200, {
       'cache-control': 'public, max-age=300',
@@ -769,8 +810,17 @@ export function registerAgentDiscoverySuite(app: Hono): void {
   });
 
   app.get('/.well-known/agent.json', (c) => {
+    options.onDiscoveryFetch?.('/.well-known/agent.json', c);
     const origin = getRequestOrigin(c);
     return c.json(buildAgentCard(origin), 200, {
+      'cache-control': 'public, max-age=300',
+    });
+  });
+
+  app.get('/.well-known/mcp/server-card.json', (c) => {
+    options.onDiscoveryFetch?.('/.well-known/mcp/server-card.json', c);
+    const origin = getRequestOrigin(c);
+    return c.json(buildMcpServerCard(origin), 200, {
       'cache-control': 'public, max-age=300',
     });
   });

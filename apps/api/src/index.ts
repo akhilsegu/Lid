@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { Hono } from 'hono';
 import { cors } from 'hono/cors';
 import { bodyLimit } from 'hono/body-limit';
@@ -144,11 +145,53 @@ export function createLidApp(options: CreateLidAppOptions = {}) {
   // Base Mainnet DeFi configuration (Chain ID 8453 + official USDC)
   app.get('/v1/defi/config', (c) => c.json({ defi: getBaseDefiConfig() }));
 
+  // Privacy-preserving daily visitor hash (zero raw IP or PII stored)
+  const makeVisitorHash = (c: { req: { header: (name: string) => string | undefined } }) => {
+    const ip = c.req.header('x-forwarded-for')?.split(',')[0]?.trim() ?? 'local';
+    const ua = (c.req.header('user-agent') ?? 'unknown').slice(0, 120);
+    const day = service.now().toISOString().slice(0, 10);
+    return `vis_${createHash('sha256').update(`${ip}|${ua}|${day}`).digest('hex').slice(0, 16)}`;
+  };
+
+  // Real-time platform & visitor stats (persisted in PostgreSQL via canonical audit_events)
+  app.get('/v1/stats', (c) => c.json({ stats: service.getPlatformStats() }));
+
+  app.post('/v1/stats/visit', async (c) => {
+    const body = await c.req.json().catch(() => ({}));
+    const path = typeof body.path === 'string' ? body.path.slice(0, 120) : '/';
+    service.recordPlatformActivity({
+      eventType: 'SITE_PAGE_VISIT',
+      visitorHash: makeVisitorHash(c),
+      details: { path },
+    });
+    return c.json({ recorded: true }, 201);
+  });
+
+  // Track external MCP JSON-RPC calls cleanly before handing to /mcp
+  app.use('/mcp', async (c, next) => {
+    if (c.req.method === 'POST') {
+      service.recordPlatformActivity({
+        eventType: 'MCP_TOOL_CALL',
+        visitorHash: makeVisitorHash(c),
+        details: { userAgent: (c.req.header('user-agent') ?? 'mcp-client').slice(0, 80) },
+      });
+    }
+    await next();
+  });
+
   // Remote Streamable HTTP MCP endpoint (/mcp) & /.well-known/lid.json agent manifest
   registerRemoteMcpAndDiscovery(app);
 
-  // Agent-Readable Discovery Suite (/llms.txt, /openapi.json, /.well-known/agent.json, /robots.txt, /sitemap.xml)
-  registerAgentDiscoverySuite(app);
+  // Agent-Readable Discovery Suite (/llms.txt, /openapi.json, /.well-known/agent.json, /.well-known/mcp/server-card.json, /robots.txt, /sitemap.xml)
+  registerAgentDiscoverySuite(app, {
+    onDiscoveryFetch: (path, c) => {
+      service.recordPlatformActivity({
+        eventType: 'AGENT_DISCOVERY_FETCH',
+        visitorHash: makeVisitorHash(c),
+        details: { path },
+      });
+    },
+  });
 
   return { app, service, db };
 }
