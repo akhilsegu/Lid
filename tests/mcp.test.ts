@@ -39,6 +39,31 @@ describe('@lid/mcp — Native MCP Server Tools, Remote HTTP /mcp & Safety Enforc
       'submit_task',
     ]);
 
+    // 1b. Verify Tool Definition Quality (title, rich description, annotations, recursive property descriptions)
+    const assertDescribed = (schema: Record<string, any> | undefined, path: string) => {
+      if (!schema || typeof schema !== 'object') return;
+      if (schema.properties && typeof schema.properties === 'object') {
+        for (const [key, prop] of Object.entries<any>(schema.properties)) {
+          expect(prop.description, `Missing description on ${path}.${key}`).toBeTruthy();
+          expect(String(prop.description).trim().length, `Too short description on ${path}.${key}`).toBeGreaterThanOrEqual(15);
+          assertDescribed(prop, `${path}.${key}`);
+        }
+      }
+      if (schema.items && typeof schema.items === 'object') {
+        assertDescribed(schema.items, `${path}[]`);
+      }
+    };
+    for (const tool of listed.tools) {
+      expect(tool.title, `Missing title on ${tool.name}`).toBeTruthy();
+      expect(tool.description && tool.description.length, `Short description on ${tool.name}`).toBeGreaterThanOrEqual(120);
+      expect(tool.annotations, `Missing annotations on ${tool.name}`).toBeDefined();
+      expect(typeof tool.annotations?.readOnlyHint).toBe('boolean');
+      expect(typeof tool.annotations?.destructiveHint).toBe('boolean');
+      expect(typeof tool.annotations?.idempotentHint).toBe('boolean');
+      expect(typeof tool.annotations?.openWorldHint).toBe('boolean');
+      assertDescribed(tool.inputSchema as Record<string, any>, tool.name);
+    }
+
     const parseText = (res: Awaited<ReturnType<typeof mcpClient.callTool>>) => {
       const content = res.content as Array<{ type: string; text: string }>;
       return JSON.parse(content[0]!.text);
