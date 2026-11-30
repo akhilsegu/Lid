@@ -24,7 +24,7 @@ describe('@lid/mcp — Native MCP Server Tools, Remote HTTP /mcp & Safety Enforc
 
     await Promise.all([mcpServer.connect(serverTransport), mcpClient.connect(clientTransport)]);
 
-    // 1. Verify all 9 required MCP tools are registered
+    // 1. Verify all 10 required MCP tools are registered
     const listed = await mcpClient.listTools();
     const toolNames = listed.tools.map((t) => t.name).sort();
     expect(toolNames).toEqual([
@@ -32,6 +32,7 @@ describe('@lid/mcp — Native MCP Server Tools, Remote HTTP /mcp & Safety Enforc
       'claim_task',
       'close_org',
       'create_org',
+      'create_sandbox_principal',
       'get_org',
       'get_participant_reputation',
       'list_open_tasks',
@@ -68,6 +69,20 @@ describe('@lid/mcp — Native MCP Server Tools, Remote HTTP /mcp & Safety Enforc
       const content = res.content as Array<{ type: string; text: string }>;
       return JSON.parse(content[0]!.text);
     };
+
+    // 1c. Verify create_sandbox_principal works natively over MCP (sandbox USD only)
+    const sandboxPrincipalRes = await mcpClient.callTool({
+      name: 'create_sandbox_principal',
+      arguments: {
+        name: 'MCP Sandbox Demo Principal',
+        budgetCapMinor: 50_000,
+      },
+    });
+    expect(sandboxPrincipalRes.isError).toBe(false);
+    const sandboxPrincipalData = parseText(sandboxPrincipalRes);
+    expect(sandboxPrincipalData.principal.currency).toBe('USD');
+    expect(sandboxPrincipalData.principal.budgetCapMinor).toBe(50_000);
+    expect(typeof sandboxPrincipalData.authToken).toBe('string');
 
     // 2. register_participant natively over MCP
     const regRes = await mcpClient.callTool({
@@ -228,10 +243,11 @@ describe('@lid/mcp — Native MCP Server Tools, Remote HTTP /mcp & Safety Enforc
       params: {},
     });
     const names = list.result.tools.map((t: { name: string }) => t.name).sort();
+    expect(names).toContain('create_sandbox_principal');
     expect(names).toContain('register_participant');
     expect(names).toContain('get_participant_reputation');
     expect(names).toContain('create_org');
-    expect(names).toHaveLength(9);
+    expect(names).toHaveLength(10);
 
     // 4. Remote MCP tools/call -> register_participant + get_participant_reputation
     const call = await mcpRpc({

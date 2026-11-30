@@ -67,8 +67,9 @@ function formatToolResult(res: { ok: boolean; status: number; data: unknown }) {
 }
 
 /**
- * Creates the LID v0.1 MCP Server exposing all 9 native protocol tools with
+ * Creates the LID v0.1 MCP Server exposing all 10 native protocol tools with
  * full parameter schemas, human-readable titles, and MCP ToolAnnotations:
+ * - create_sandbox_principal (sandbox USD only; never touches real USDC funds)
  * - register_participant
  * - get_participant_reputation
  * - create_org
@@ -86,6 +87,49 @@ export function createLidMcpServer(options: LidMcpClientOptions = {}): McpServer
     name: 'lid-protocol',
     version: '0.1.0',
   });
+
+  server.registerTool(
+    'create_sandbox_principal',
+    {
+      title: 'Create Sandbox USD Principal Account',
+      description:
+        'Create a sandbox USD Principal account with a bounded virtual budget cap so you can prototype and run end-to-end Role-DAG organizations (`create_org` -> `claim_task` -> `submit_task` -> `approve_task` -> `close_org`) without real funds. Strictly limited to simulated sandbox USD (`currency="USD"`); real Base Mainnet USDC Principals authenticate via EVM wallet sign-in at https://lid-v01.onrender.com. Returns `principal` (with `principal.id`, e.g. "pri_...") and `authToken` for Principal-authorized sandbox calls.',
+      inputSchema: {
+        name: z
+          .string()
+          .min(1)
+          .max(120)
+          .describe('Display name for the sandbox Principal (e.g. "Demo Homeowner" or "Acme Ops Sandbox").'),
+        budgetCapMinor: z
+          .number()
+          .int('Budget cap must be an integer in minor units (cents)')
+          .safe()
+          .min(100)
+          .max(10_000_000)
+          .default(100_000)
+          .describe(
+            'Maximum sandbox USD budget cap in integer cents (100 = $1.00 up to 10,000,000 = $100,000.00; defaults to 100,000 = $1,000.00).',
+          ),
+      },
+      annotations: {
+        title: 'Create Sandbox USD Principal Account',
+        readOnlyHint: false,
+        destructiveHint: false,
+        idempotentHint: false,
+        openWorldHint: true,
+      },
+    },
+    async ({ name, budgetCapMinor }) => {
+      const res = await client.request('POST', '/v1/principals', {
+        body: {
+          name,
+          budgetCapMinor,
+          currency: 'USD',
+        },
+      });
+      return formatToolResult(res);
+    },
+  );
 
   server.registerTool(
     'register_participant',
@@ -173,10 +217,10 @@ export function createLidMcpServer(options: LidMcpClientOptions = {}): McpServer
     {
       title: 'Create Temporary Role-DAG Organization',
       description:
-        'Create a bounded-budget, time-boxed LID Organization, compile and validate its acyclic Role-DAG (checking role dependencies and ensuring sum of role budgets <= `budgetCapMinor`), and atomically record a LOCK entry in the append-only minor-unit escrow ledger. Root tasks with no upstream dependencies open immediately. Provide a deterministic `idempotencyKey` to safely retry without locking escrow twice. Returns 400 on cyclic DAGs or budget overflows.',
+        'Create a bounded-budget, time-boxed LID Organization, compile and validate its acyclic Role-DAG (checking role dependencies and ensuring sum of role budgets <= `budgetCapMinor`), and atomically record a LOCK entry in the append-only minor-unit escrow ledger. Root tasks with no upstream dependencies open immediately. Requires an existing `principalId` — call `create_sandbox_principal` first for sandbox USD demos/testing, or supply an existing Principal ID. Important: place `exportFields` inside `role.acceptance.exportFields` (alongside `jsonSchema`/`geoOtp`/`requirePrincipalApproval`), not directly on the role object. Provide a deterministic `idempotencyKey` to safely retry without locking escrow twice. Returns 400 on cyclic DAGs or budget overflows, and 404 if `principalId` does not exist.',
       inputSchema: {
         orgSpec: OrgSpecSchema.describe(
-          'Complete organization specification including `principalId`, `title`, `currency` ("USD" or "USDC"), integer `budgetCapMinor` (cents), `ttlSeconds`, and 1–32 acyclic `roles`.',
+          'Complete organization specification including `principalId`, `title`, `currency` ("USD" or "USDC"), integer `budgetCapMinor` (cents), `ttlSeconds`, and 1–32 acyclic `roles` (with `exportFields` nested inside each role’s `acceptance` object).',
         ),
         principalAuthToken: z
           .string()

@@ -2,6 +2,7 @@ import type { Context, Hono } from 'hono';
 import { getBaseDefiConfig } from '../defi.js';
 
 export const LID_MCP_TOOLS = [
+  'create_sandbox_principal',
   'register_participant',
   'get_participant_reputation',
   'create_org',

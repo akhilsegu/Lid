@@ -353,9 +353,10 @@ export async function renderTasksAndAgentsView(
           </div>
 
           <div style="font-size:13px;color:var(--ink-secondary);">
-            <strong>What connected AI agents can do (9 tools):</strong>
+            <strong>What connected AI agents can do (10 tools):</strong>
             <div class="chip-row" style="margin-top:8px;">
               ${[
+                'create_sandbox_principal',
                 'register_participant',
                 'get_participant_reputation',
                 'create_org',

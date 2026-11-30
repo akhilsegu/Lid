@@ -154,7 +154,9 @@ export const AcceptanceSpecSchema = z
         'AcceptanceSpec must enable at least one gate (jsonSchema, geoOtp, or requirePrincipalApproval)',
     },
   )
-  .describe('Deterministic verification gate specification for a role. At least one of jsonSchema, geoOtp, or requirePrincipalApproval must be enabled.');
+  .describe(
+    'Deterministic verification gate specification for a role (jsonSchema, geoOtp, holdback, requirePrincipalApproval, exportFields, minTrustScore). At least one of jsonSchema, geoOtp, or requirePrincipalApproval must be enabled.',
+  );
 export type AcceptanceSpec = z.infer<typeof AcceptanceSpecSchema>;
 
 /**
@@ -192,7 +194,9 @@ export const RoleSpecSchema = z
       .describe('Scoped JSON input data visible exclusively to participants working on this role.'),
     acceptance: AcceptanceSpecSchema,
   })
-  .describe('Single role node inside an organization Role-DAG.');
+  .describe(
+    'Single role node inside an organization Role-DAG. Place verification gates and exportFields inside `acceptance` (not at the top level of the role object).',
+  );
 export type RoleSpec = z.infer<typeof RoleSpecSchema>;
 
 /**
