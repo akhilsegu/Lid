@@ -2,6 +2,7 @@
   "name": "lid-monorepo",
   "version": "0.1.0",
   "private": true,
+  "license": "MIT",
   "description": "LID v0.1 — Minimal Agent-First Organization, Role-DAG, Deterministic Verification & Escrow Protocol",
   "type": "module",
   "scripts": {
