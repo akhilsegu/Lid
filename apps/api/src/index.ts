@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { Hono } from 'hono';
 import { cors } from 'hono/cors';
 import { bodyLimit } from 'hono/body-limit';
-import { LidError } from '@lid/protocol';
+import { LidError } from 'lid-protocol';
 import {
   createLidDatabase,
   type LidDatabase,

@@ -1,5 +1,5 @@
 {
-  "name": "@lid/protocol",
+  "name": "lid-protocol",
   "version": "0.1.0",
   "description": "LID v0.1 protocol schemas, acyclic Role-DAG compiler, integer minor-unit money math, and prompt-injection submission quarantine scanner.",
   "license": "MIT",

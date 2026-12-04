@@ -8,7 +8,7 @@ import {
   inspectUntrustedSubmission,
   buildUntrustedUpstreamArtifact,
   LidError,
-} from '@lid/protocol';
+} from 'lid-protocol';
 
 const baseRole = {
   slug: 'step-a',
@@ -27,7 +27,7 @@ const baseRole = {
   },
 };
 
-describe('@lid/protocol — Schemas, DAG Compiler, Money & Quarantine', () => {
+describe('lid-protocol — Schemas, DAG Compiler, Money & Quarantine', () => {
   it('validates OrgSpec and compiles topological Role-DAG with contingency math', () => {
     const parsed = OrgSpecSchema.parse({
       principalId: 'pri_1',

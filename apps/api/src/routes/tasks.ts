@@ -1,5 +1,5 @@
 import { Hono } from 'hono';
-import type { ParticipantKind } from '@lid/protocol';
+import type { ParticipantKind } from 'lid-protocol';
 import type { LidService } from '../service.js';
 
 export function createTaskRoutes(service: LidService): Hono {

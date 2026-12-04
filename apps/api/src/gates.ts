@@ -4,7 +4,7 @@ import {
   type AcceptanceSpec,
   type ProofMetadata,
   type QuarantineInspectionResult,
-} from '@lid/protocol';
+} from 'lid-protocol';
 
 const ajv = new (Ajv as unknown as typeof Ajv.default)({
   allErrors: true,

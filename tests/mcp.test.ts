@@ -2,9 +2,9 @@ import { describe, expect, it } from 'vitest';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { createLidApp } from '@lid/api';
-import { createLidMcpServer } from '@lid/mcp';
+import { createLidMcpServer } from 'lid-mcp';
 
-describe('@lid/mcp — Native MCP Server Tools, Remote HTTP /mcp & Safety Enforcement', () => {
+describe('lid-mcp — Native MCP Server Tools, Remote HTTP /mcp & Safety Enforcement', () => {
   it('exposes all 8 LID tools (including register_participant) and enforces Principal auth on approve_task', async () => {
     const { app, service, db } = createLidApp({ dbPath: ':memory:' });
 

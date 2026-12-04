@@ -17,7 +17,7 @@ Instead, report vulnerabilities privately using **GitHub Private Vulnerability R
 1. Go to the **Security** tab of `https://github.com/lokesh1011/Lid`.
 2. Click **Report a vulnerability** to open a private Security Advisory.
 3. Include:
-   - Affected component (`@lid/protocol`, `@lid/db`, `@lid/api`, `@lid/mcp`, `@lid/web`, or smart contracts)
+   - Affected component (`lid-protocol`, `@lid/db`, `@lid/api`, `lid-mcp`, `@lid/web`, or smart contracts)
    - Clear reproduction steps or proof-of-concept test case
    - Potential security impact (especially if any of the 5 Safety Invariants in `AGENTS.md` can be violated)
    - Suggested remediation, if you have one

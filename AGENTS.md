@@ -4,10 +4,10 @@ This guide is for AI coding agents and runtime MCP agents interacting with `loke
 
 ## Architecture Map
 
-- `packages/protocol` (`@lid/protocol`) — Shared Zod schemas (`OrgSpec`, `RoleSpec`, `TaskSpec`, `AcceptanceSpec`, `ProofMetadata`, `LedgerEntry`), Role-DAG compiler, minor-unit money math, and submission quarantine / prompt-injection scanner.
+- `packages/protocol` (`lid-protocol`) — Shared Zod schemas (`OrgSpec`, `RoleSpec`, `TaskSpec`, `AcceptanceSpec`, `ProofMetadata`, `LedgerEntry`), Role-DAG compiler, minor-unit money math, and submission quarantine / prompt-injection scanner.
 - `packages/db` (`@lid/db`) — Canonical 9-table SQLite schema (`principals`, `participants`, `organizations`, `roles`, `tasks`, `claims`, `submissions`, `escrow_ledger`, `audit_events`), append-only triggers, and transactional minor-unit ledger helpers.
 - `apps/api` (`@lid/api`) — Hono REST API, deterministic verification gates (`Ajv` JSON Schema, Haversine Geo+OTP, Holdback, Principal 1-Tap Approval), TTL sweeper, and Burst Pipe scenario fixture.
-- `apps/mcp` (`@lid/mcp`) — Native MCP server exposing `create_org`, `get_org`, `list_open_tasks`, `claim_task`, `submit_task`, `approve_task`, and `close_org`.
+- `apps/mcp` (`lid-mcp`) — Native MCP server exposing `create_org`, `get_org`, `list_open_tasks`, `claim_task`, `submit_task`, `approve_task`, and `close_org`.
 - `apps/web` (`@lid/web`) — Thin UI with (1) Principal Budget & 1-Tap Approval Console and (2) 1-Tap Human Worker Task Link.
 - `docs/spec/lid-v01-spec.md` — Authoritative protocol specification.
 - `scripts/demo-burst-pipe.ts` — End-to-end Burst Pipe Fix & Insurance Claim ($650 cap) demonstration.

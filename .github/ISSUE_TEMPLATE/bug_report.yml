@@ -12,10 +12,10 @@ body:
     attributes:
       label: Affected Package / App
       options:
-        - "@lid/protocol (schemas, DAG compiler, quarantine)"
+        - "lid-protocol (schemas, DAG compiler, quarantine)"
         - "@lid/db (SQLite / PostgreSQL ledger)"
         - "@lid/api (Hono REST API, gates, /mcp)"
-        - "@lid/mcp (stdio / MCP tools)"
+        - "lid-mcp (stdio / MCP tools)"
         - "@lid/web (Principal / Worker UI)"
         - "Other / Docs"
     validations:

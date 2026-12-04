@@ -6,7 +6,7 @@ import {
   ParticipantKindSchema,
   ProofMetadataSchema,
   TxHashSchema,
-} from '@lid/protocol';
+} from 'lid-protocol';
 
 export interface LidMcpClientOptions {
   apiBaseUrl?: string;

@@ -1,4 +1,4 @@
-# `@lid/protocol`
+# `lid-protocol`
 
 Canonical TypeScript + Zod primitives for the **LID v0.1 Protocol** (bounded-budget AI + human Role-DAG organizations, deterministic verification gates, and escrow accounting).
 
@@ -12,7 +12,7 @@ Canonical TypeScript + Zod primitives for the **LID v0.1 Protocol** (bounded-bud
 ## Example
 
 ```ts
-import { OrgSpecSchema, compileRoleDag, inspectUntrustedSubmission } from '@lid/protocol';
+import { OrgSpecSchema, compileRoleDag, inspectUntrustedSubmission } from 'lid-protocol';
 
 const spec = OrgSpecSchema.parse({
   principalId: 'pri_demo',

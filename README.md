@@ -15,12 +15,12 @@ LID v0.1 is a minimal, safety-first protocol and reference implementation for or
 
 ```text
 ├── packages/
-│   ├── protocol/          # @lid/protocol — Zod schemas, Role-DAG compiler, minor-unit math, quarantine scanner
+│   ├── protocol/          # lid-protocol — Zod schemas, Role-DAG compiler, minor-unit math, quarantine scanner
 │   ├── db/                # @lid/db — Canonical 9-table SQLite & PostgreSQL schema, append-only ledger helpers
 │   └── contracts/         # @lid/contracts — Optional Solidity escrow contracts & Base USDC settlement helpers
 ├── apps/
 │   ├── api/               # @lid/api — Hono REST API, deterministic gates, TTL/holdback sweeper, Remote /mcp
-│   ├── mcp/               # @lid/mcp — Native MCP server exposing all 10 LID tools with full ToolAnnotations
+│   ├── mcp/               # lid-mcp — Native MCP server exposing all 10 LID tools with full ToolAnnotations
 │   └── web/               # @lid/web — Principal Console (Wallet Sign-In + 1-Tap Approve) & 1-Tap Worker Link
 ├── docs/spec/
 │   └── lid-v01-spec.md    # Full LID v0.1 Protocol Specification

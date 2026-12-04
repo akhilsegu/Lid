@@ -28,7 +28,7 @@ import {
   type TaskSpec,
   type TaskStatus,
   type UntrustedUpstreamArtifact,
-} from '@lid/protocol';
+} from 'lid-protocol';
 import {
   type LidDatabase,
   type LedgerEntryRecord,

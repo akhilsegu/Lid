@@ -1,5 +1,5 @@
 import { Hono } from 'hono';
-import type { OrgStatus } from '@lid/protocol';
+import type { OrgStatus } from 'lid-protocol';
 import type { LidService } from '../service.js';
 
 export function createOrgRoutes(service: LidService): Hono {

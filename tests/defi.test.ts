@@ -6,7 +6,7 @@ import {
   BASE_MAINNET_USDC_ADDRESS,
   centsToUsdcAtomic,
   formatMinorUnits,
-} from '@lid/protocol';
+} from 'lid-protocol';
 import { createLidApp, verifyBaseMainnetUsdcTransfer } from '@lid/api';
 import { privateKeyToAccount } from 'viem/accounts';
 

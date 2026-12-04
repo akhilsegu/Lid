@@ -14,18 +14,18 @@ importers:
       '@lid/db':
         specifier: workspace:*
         version: link:packages/db
-      '@lid/mcp':
-        specifier: workspace:*
-        version: link:apps/mcp
-      '@lid/protocol':
-        specifier: workspace:*
-        version: link:packages/protocol
       '@modelcontextprotocol/sdk':
         specifier: ^1.11.1
         version: 1.32.2(zod@3.25.76)
       '@types/node':
         specifier: ^22.15.0
         version: 22.20.5
+      lid-mcp:
+        specifier: workspace:*
+        version: link:apps/mcp
+      lid-protocol:
+        specifier: workspace:*
+        version: link:packages/protocol
       tsx:
         specifier: ^4.19.2
         version: 4.23.15
@@ -47,12 +47,6 @@ importers:
       '@lid/db':
         specifier: workspace:*
         version: link:../../packages/db
-      '@lid/mcp':
-        specifier: workspace:*
-        version: link:../mcp
-      '@lid/protocol':
-        specifier: workspace:*
-        version: link:../../packages/protocol
       '@modelcontextprotocol/sdk':
         specifier: ^1.11.1
         version: 1.32.2(zod@3.25.76)
@@ -62,6 +56,12 @@ importers:
       hono:
         specifier: ^4.7.7
         version: 4.13.21
+      lid-mcp:
+        specifier: workspace:*
+        version: link:../mcp
+      lid-protocol:
+        specifier: workspace:*
+        version: link:../../packages/protocol
       viem:
         specifier: ^2.58.6
         version: 2.58.6(typescript@5.9.3)(zod@3.25.76)
@@ -71,12 +71,12 @@ importers:
 
   apps/mcp:
     dependencies:
-      '@lid/protocol':
-        specifier: workspace:*
-        version: link:../../packages/protocol
       '@modelcontextprotocol/sdk':
         specifier: ^1.11.1
         version: 1.32.2(zod@3.25.76)
+      lid-protocol:
+        specifier: workspace:*
+        version: link:../../packages/protocol
       zod:
         specifier: ^3.25.0
         version: 3.25.76
@@ -86,9 +86,6 @@ importers:
       '@coinbase/wallet-sdk':
         specifier: ^4.4.0
         version: 4.4.0(typescript@5.9.3)(zod@3.25.76)
-      '@lid/protocol':
-        specifier: workspace:*
-        version: link:../../packages/protocol
       '@metamask/connect-evm':
         specifier: ^2.1.1
         version: 2.1.1
@@ -107,6 +104,9 @@ importers:
       buffer:
         specifier: ^6.0.3
         version: 6.0.3
+      lid-protocol:
+        specifier: workspace:*
+        version: link:../../packages/protocol
       qrcode:
         specifier: ^1.5.4
         version: 1.5.4
@@ -133,12 +133,12 @@ importers:
 
   packages/db:
     dependencies:
-      '@lid/protocol':
-        specifier: workspace:*
-        version: link:../protocol
       better-sqlite3:
         specifier: ^11.9.1
         version: 11.10.0
+      lid-protocol:
+        specifier: workspace:*
+        version: link:../protocol
       pg:
         specifier: ^8.23.1
         version: 8.23.1

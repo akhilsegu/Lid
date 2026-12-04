@@ -30,11 +30,11 @@ pnpm dev:mcp   # Stdio MCP server pointing at LID_API_URL
 
 | Workspace | Package | Responsibility |
 | --- | --- | --- |
-| `packages/protocol` | `@lid/protocol` | Zod schemas, Role-DAG compiler, integer minor-unit money math, quarantine/prompt-injection scanner |
+| `packages/protocol` | `lid-protocol` | Zod schemas, Role-DAG compiler, integer minor-unit money math, quarantine/prompt-injection scanner |
 | `packages/db` | `@lid/db` | Canonical 9-table SQLite & PostgreSQL schema, append-only triggers, transactional escrow ledger helpers |
 | `packages/contracts` | `@lid/contracts` | Optional Solidity escrow contracts and Base Mainnet USDC helpers |
 | `apps/api` | `@lid/api` | Hono REST API, deterministic verification gates, TTL/holdback sweeper, Remote HTTP `/mcp`, discovery endpoints |
-| `apps/mcp` | `@lid/mcp` | Native MCP server exposing all 10 LID tools with full JSON Schemas and MCP `ToolAnnotations` |
+| `apps/mcp` | `lid-mcp` | Native MCP server exposing all 10 LID tools with full JSON Schemas and MCP `ToolAnnotations` |
 | `apps/web` | `@lid/web` | Principal Budget & 1-Tap Approval Console, 1-Tap Worker Link, Wallet Connect |
 
 ## Non-Negotiable Safety Invariants

@@ -11,7 +11,7 @@
   },
   "dependencies": {
     "@coinbase/wallet-sdk": "^4.4.0",
-    "@lid/protocol": "workspace:*",
+    "lid-protocol": "workspace:*",
     "@metamask/connect-evm": "^2.1.1",
     "@reown/appkit": "1.8.19",
     "@reown/appkit-adapter-wagmi": "1.8.19",

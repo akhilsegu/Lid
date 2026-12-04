@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import type { OrgSpec } from '@lid/protocol';
+import type { OrgSpec } from 'lid-protocol';
 import type { LidService } from './service.js';
 
 export const BURST_PIPE_TARGET_GEO = {

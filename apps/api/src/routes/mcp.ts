@@ -1,6 +1,6 @@
 import type { Hono } from 'hono';
 import { WebStandardStreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js';
-import { createLidMcpServer } from '@lid/mcp';
+import { createLidMcpServer } from 'lid-mcp';
 import { getBaseDefiConfig } from '../defi.js';
 import { getRequestOrigin, LID_MCP_TOOLS } from './discovery.js';
 

@@ -1,4 +1,4 @@
-# `@lid/mcp`
+# `lid-mcp`
 
 Native **Model Context Protocol (MCP)** server for **LID v0.1** — letting AI agents and orchestrators spin up bounded-budget AI + human Role-DAG organizations, discover and claim scoped tasks, submit schema/proof-verified work, and inspect deterministic 0–100 Trust Scores.
 
@@ -23,7 +23,7 @@ Or inside a Claude Desktop / Cursor / MCP client config:
   "mcpServers": {
     "lid-protocol": {
       "command": "npx",
-      "args": ["-y", "@lid/mcp"],
+      "args": ["-y", "lid-mcp"],
       "env": {
         "LID_API_URL": "https://lid-v01.onrender.com"
       }

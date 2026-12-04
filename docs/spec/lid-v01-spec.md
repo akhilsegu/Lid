@@ -31,7 +31,7 @@ Every conforming LID v0.1 implementation MUST enforce five non-negotiable invari
 
 ---
 
-## 3. Canonical Protocol Schemas (`@lid/protocol`)
+## 3. Canonical Protocol Schemas (`lid-protocol`)
 
 All protocol boundaries are validated via Zod schemas in `packages/protocol/src/schemas.ts`:
 

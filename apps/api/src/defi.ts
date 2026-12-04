@@ -3,7 +3,7 @@ import {
   BASE_MAINNET_EXPLORER_URL,
   BASE_MAINNET_USDC_ADDRESS,
   LidError,
-} from '@lid/protocol';
+} from 'lid-protocol';
 import { createPublicClient, http, verifyMessage } from 'viem';
 import { base } from 'viem/chains';
 

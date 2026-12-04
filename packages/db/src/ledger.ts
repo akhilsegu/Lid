@@ -4,7 +4,7 @@ import {
   assertMinorUnits,
   type LedgerEntry,
   type LedgerEntryType,
-} from '@lid/protocol';
+} from 'lid-protocol';
 import type { LidDatabase } from './client.js';
 
 export type LedgerActorType = 'PRINCIPAL' | 'DETERMINISTIC_GATE' | 'SYSTEM_SWEEPER';

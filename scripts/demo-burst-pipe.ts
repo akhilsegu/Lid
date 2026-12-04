@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import assert from 'node:assert/strict';
-import { formatMinorUnits } from '@lid/protocol';
+import { formatMinorUnits } from 'lid-protocol';
 import { createLidApp, buildBurstPipeOrgSpec, BURST_PIPE_TARGET_GEO } from '@lid/api';
 
 function hr(title: string) {
