@@ -1,0 +1,30 @@
+name: Feature Request
+description: Propose a new deterministic gate, MCP tool, SDK, or Role-DAG capability
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem / Motivation
+      description: What real-world AI + human workflow or developer need does this solve?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed Solution
+      description: Describe the proposed schema, API/MCP tool, gate, or UX.
+    validations:
+      required: true
+  - type: textarea
+    id: safety
+    attributes:
+      label: Safety Invariant Impact
+      description: Confirm how this preserves LID's 5 safety invariants (No LLM money movement, quarantined submissions, scoped context, integer minor-unit accounting, hard TTLs).
+  - type: checkboxes
+    id: contribute
+    attributes:
+      label: Contribution Interest
+      options:
+        - label: I would like to submit a PR for this feature

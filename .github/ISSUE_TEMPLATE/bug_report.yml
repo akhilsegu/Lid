@@ -1,0 +1,45 @@
+name: Bug Report
+description: Report a bug in LID protocol, REST API, MCP server, or Web UI
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting a bug! If this is a **security vulnerability** (escrow, auth, or prompt-injection bypass), please use **GitHub Private Vulnerability Reporting** (`SECURITY.md`) instead of a public issue.
+  - type: dropdown
+    id: component
+    attributes:
+      label: Affected Package / App
+      options:
+        - "@lid/protocol (schemas, DAG compiler, quarantine)"
+        - "@lid/db (SQLite / PostgreSQL ledger)"
+        - "@lid/api (Hono REST API, gates, /mcp)"
+        - "@lid/mcp (stdio / MCP tools)"
+        - "@lid/web (Principal / Worker UI)"
+        - "Other / Docs"
+    validations:
+      required: true
+  - type: textarea
+    id: description
+    attributes:
+      label: What happened?
+      description: Clear description of the bug and expected behavior.
+    validations:
+      required: true
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: Steps to Reproduce
+      description: Minimal command, MCP tool call, or API request to reproduce the issue.
+      placeholder: |
+        1. Run `...`
+        2. Call `...`
+        3. Observe error: `...`
+    validations:
+      required: true
+  - type: input
+    id: environment
+    attributes:
+      label: Environment
+      placeholder: "e.g. Node 22.15, pnpm 12, MCP client (Claude Desktop / Glama / Cursor)"

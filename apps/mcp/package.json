@@ -1,17 +1,50 @@
 {
   "name": "@lid/mcp",
   "version": "0.1.0",
+  "description": "Model Context Protocol (MCP) server for LID v0.1 — AI + human Role-DAG task orchestration, deterministic verification gates, Trust Scores, and escrow accounting.",
+  "license": "MIT",
+  "author": "lokesh1011",
+  "homepage": "https://lid-v01.onrender.com",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/lokesh1011/Lid.git",
+    "directory": "apps/mcp"
+  },
+  "bugs": {
+    "url": "https://github.com/lokesh1011/Lid/issues"
+  },
+  "keywords": [
+    "mcp",
+    "model-context-protocol",
+    "mcp-server",
+    "lid",
+    "ai-agents",
+    "human-in-the-loop",
+    "escrow",
+    "usdc",
+    "base"
+  ],
   "type": "module",
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
   "bin": {
     "lid-mcp": "./dist/cli.js"
   },
+  "files": [
+    "dist",
+    "README.md"
+  ],
   "exports": {
     ".": {
       "types": "./dist/index.d.ts",
       "import": "./dist/index.js"
     }
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "engines": {
+    "node": ">=22.0.0"
   },
   "scripts": {
     "build": "tsc -p tsconfig.json",

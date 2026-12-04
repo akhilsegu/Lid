@@ -1,0 +1,8 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Security Vulnerability (Private Report)
+    url: https://github.com/lokesh1011/Lid/security/advisories/new
+    about: Report escrow, auth, or prompt-injection vulnerabilities privately instead of opening a public issue.
+  - name: Live Hosted LID Instance & MCP Endpoint
+    url: https://lid-v01.onrender.com
+    about: Try the live LID Principal Console, OpenAPI docs, and Remote Streamable HTTP MCP server.

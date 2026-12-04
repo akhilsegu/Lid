@@ -1,14 +1,46 @@
 {
   "name": "@lid/protocol",
   "version": "0.1.0",
+  "description": "LID v0.1 protocol schemas, acyclic Role-DAG compiler, integer minor-unit money math, and prompt-injection submission quarantine scanner.",
+  "license": "MIT",
+  "author": "lokesh1011",
+  "homepage": "https://lid-v01.onrender.com",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/lokesh1011/Lid.git",
+    "directory": "packages/protocol"
+  },
+  "bugs": {
+    "url": "https://github.com/lokesh1011/Lid/issues"
+  },
+  "keywords": [
+    "lid",
+    "mcp",
+    "ai-agents",
+    "role-dag",
+    "escrow",
+    "prompt-injection",
+    "zod",
+    "typescript"
+  ],
   "type": "module",
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
+  "files": [
+    "dist",
+    "README.md"
+  ],
   "exports": {
     ".": {
       "types": "./dist/index.d.ts",
       "import": "./dist/index.js"
     }
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "engines": {
+    "node": ">=22.0.0"
   },
   "scripts": {
     "build": "tsc -p tsconfig.json",

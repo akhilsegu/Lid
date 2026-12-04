@@ -1,0 +1,60 @@
+name: Release Packages to npm
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Run pnpm publish --dry-run instead of publishing"
+        required: false
+        default: true
+        type: boolean
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 12.21.0
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          registry-url: "https://registry.npmjs.org"
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Build, typecheck, and test
+        run: pnpm build && pnpm typecheck && pnpm test
+
+      - name: Dry-run pack check (@lid/protocol and @lid/mcp)
+        run: |
+          pnpm --filter @lid/protocol pack --pack-destination /tmp/lid-packs
+          pnpm --filter @lid/mcp pack --pack-destination /tmp/lid-packs
+          ls -lh /tmp/lid-packs
+
+      - name: Publish @lid/protocol and @lid/mcp to npm
+        if: ${{ github.event_name == 'push' || inputs.dry_run == false }}
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: |
+          if [ -z "$NODE_AUTH_TOKEN" ]; then
+            echo "NPM_TOKEN secret is not configured. Skipping npm publish (dry-run packs succeeded above)."
+            exit 0
+          fi
+          pnpm --filter @lid/protocol publish --access public --provenance --no-git-checks
+          pnpm --filter @lid/mcp publish --access public --provenance --no-git-checks
