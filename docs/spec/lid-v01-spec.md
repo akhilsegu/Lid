@@ -62,6 +62,30 @@ On `POST /v1/orgs`, the backend compiles the Role-DAG deterministically (`compil
 
 ---
 
+### Task Lifecycle State Machine
+
+```mermaid
+stateDiagram-v2
+    [*] --> BLOCKED : dependent role (dependsOn not all complete)
+    [*] --> OPEN : root role (no dependencies)
+    BLOCKED --> OPEN : upstream task completes & unlocks
+    OPEN --> CLAIMED : POST /v1/tasks/:id/claim
+    CLAIMED --> OPEN : claim expires (EXPIRED) / released
+    CLAIMED --> AWAITING_PRINCIPAL_APPROVAL : submission passes deterministic gates, requirePrincipalApproval = true
+    CLAIMED --> COMPLETED : submission passes deterministic gates, requirePrincipalApproval = false (auto-release)
+    AWAITING_PRINCIPAL_APPROVAL --> COMPLETED : Principal 1-Tap approval (x-principal-token)
+    AWAITING_PRINCIPAL_APPROVAL --> CANCELLED : Principal rejects submission
+    OPEN --> CANCELLED : org close / task cancelled
+    OPEN --> EXPIRED : org TTL expires
+    CLAIMED --> EXPIRED : org TTL expires
+    AWAITING_PRINCIPAL_APPROVAL --> EXPIRED : org TTL expires
+    COMPLETED --> [*]
+    CANCELLED --> [*]
+    EXPIRED --> [*]
+```
+
+> **Note:** LLMs never write `RELEASE` directly. Only deterministic backend gates (when `requirePrincipalApproval = false`), matured holdback sweeper (when undisputed), or explicit Principal-authenticated 1-Tap approval may append `RELEASE` to `escrow_ledger`.
+
 ## 5. Relational Data Model (`@lid/db` — 9 Tables)
 
 1. `principals` — Principal identity, hard `budget_cap_minor`, salted SHA-256 `auth_token_hash`.
@@ -92,6 +116,30 @@ $$\text{lockedMinor} = \text{releasedMinor} + \text{holdbackHeldMinor} + \text{d
 - **`REFUND`**: Returns remaining `availableEscrowMinor` (never active holdbacks or disputed funds) back to the Principal on org close/completion/expiry.
 
 ---
+
+### Escrow Ledger Flow
+
+```mermaid
+flowchart TD
+    A[Org Created] -->|LOCK budgetCapMinor| B[availableEscrowMinor += budgetCapMinor]
+    B --> C{Task Submitted}
+    C -->|Deterministic gates FAIL| D[REJECTED - 0 cents moved]
+    C -->|Gates pass, requirePrincipalApproval = true| E[AWAITING_PRINCIPAL_APPROVAL - 0 cents moved]
+    C -->|Gates pass, requirePrincipalApproval = false| F[VERIFIED]
+    F -->|RELEASE payoutMinor| G[releasedMinor += payoutMinor]
+    F -->|HOLDBACK holdbackMinor| H[holdbackHeldMinor += holdbackMinor]
+    E -->|Principal 1-Tap approve| F
+    E -->|Principal rejects| I[CANCELLED - 0 cents moved]
+    H -->|holdback matures, undisputed| J[RELEASE parent=holdbackId]
+    J --> G
+    H -->|DISPUTE_HOLD| K[disputedMinor += holdbackMinor]
+    K -->|dispute resolved| L[RELEASE or REFUND]
+    B -->|Org close / complete / expire| M[REFUND availableEscrowMinor]
+    M --> N[refundedMinor += availableEscrowMinor]
+    N --> O[Org CLOSED/EXPIRED]
+```
+
+> **Safety Invariant #1:** LLMs never move money directly. Only (a) deterministic backend verification gates, (b) matured holdback sweeper, or (c) explicit Principal 1-Tap approval may append `RELEASE`.
 
 ## 7. Deterministic Verification Gate Pipeline
 

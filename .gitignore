@@ -8,3 +8,4 @@ packages/contracts/artifacts/
 .env.local
 coverage/
 .DS_Store
+examples/rust/target/

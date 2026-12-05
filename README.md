@@ -25,8 +25,11 @@ LID v0.1 is a minimal, safety-first protocol and reference implementation for or
 │   ├── mcp/               # lid-mcp — Native MCP server exposing all 10 LID tools with full ToolAnnotations
 │   └── web/               # @lid/web — Principal Console (Wallet Sign-In + 1-Tap Approve) & 1-Tap Worker Link
 ├── docs/
-│   ├── guides/mcp-clients.md # Copy-paste MCP setup for Claude Desktop, Claude Code, Cursor & Windsurf
-│   └── spec/lid-v01-spec.md  # Full LID v0.1 Protocol Specification
+│   ├── guides/mcp-clients.md         # Copy-paste MCP setup for Claude Desktop, Claude Code, Cursor & Windsurf
+│   ├── guides/rest-api-quickstart.md # Copy-paste curl walkthrough of the full REST API lifecycle
+│   └── spec/lid-v01-spec.md          # Full LID v0.1 Protocol Specification
+├── examples/
+│   └── rust/              # Minimal Rust quickstart client for the LID sandbox REST API
 ├── scripts/
 │   └── demo-burst-pipe.ts # E2E Burst Pipe Fix & Insurance Claim ($650 cap) demo
 ├── tests/                 # Automated Vitest suite (protocol, DB ledger, safety invariants, DeFi, MCP)
@@ -85,6 +88,8 @@ LID_API_URL=http://localhost:3001 pnpm dev:mcp
 ```
 
 Step-by-step config for Claude Desktop, Cursor, Windsurf and Claude Code, for both transports, with a first prompt that exercises three tools: [`docs/guides/mcp-clients.md`](./docs/guides/mcp-clients.md).
+
+End-to-end `curl` walkthrough of the REST API (Principal, participant, org, task claim/submit/approve, ledger, close): [`docs/guides/rest-api-quickstart.md`](./docs/guides/rest-api-quickstart.md). Rust client example: [`examples/rust/`](./examples/rust/).
 
 Exposed MCP tools:
 - `create_sandbox_principal` — Mint a sandbox USD Principal account with a bounded virtual cap for testing
