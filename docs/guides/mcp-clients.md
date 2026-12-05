@@ -5,9 +5,9 @@ LID exposes the same ten tools over two transports. Every client below works wit
 | Transport | Endpoint | When to use |
 | --- | --- | --- |
 | Hosted Remote MCP (Streamable HTTP) | `https://lid-v01.onrender.com/mcp` | Nothing to install; the server is already running |
-| Local stdio | `npx -y @lid/mcp` (or `pnpm start` in a checkout) | The client launches the server itself, or you are pointing it at your own API |
+| Local stdio | `npx -y lid-mcp` (or `pnpm start` in a checkout) | The client launches the server itself, or you are pointing it at your own API |
 
-With the stdio transport, `LID_API_URL` tells the server which LID API to call: `https://lid-v01.onrender.com` for the hosted API, `http://localhost:3001` for a local `pnpm dev:api`.
+With the stdio transport, `LID_API_URL` tells the server which LID API to call (defaults to `https://lid-v01.onrender.com`; set `http://localhost:3001` for a local `pnpm dev:api`).
 
 ## Claude Desktop (stdio)
 
@@ -18,7 +18,7 @@ Open `claude_desktop_config.json` (macOS: `~/Library/Application Support/Claude/
   "mcpServers": {
     "lid-protocol": {
       "command": "npx",
-      "args": ["-y", "@lid/mcp"],
+      "args": ["-y", "lid-mcp"],
       "env": {
         "LID_API_URL": "https://lid-v01.onrender.com"
       }
@@ -40,7 +40,7 @@ claude mcp add --transport http lid https://lid-v01.onrender.com/mcp
 Local stdio, one command:
 
 ```bash
-claude mcp add lid --env LID_API_URL=https://lid-v01.onrender.com -- npx -y @lid/mcp
+claude mcp add lid --env LID_API_URL=https://lid-v01.onrender.com -- npx -y lid-mcp
 ```
 
 Or commit a project-scoped `.mcp.json` so the whole team gets it:
@@ -79,7 +79,7 @@ Local stdio, against your own API:
   "mcpServers": {
     "lid-protocol": {
       "command": "npx",
-      "args": ["-y", "@lid/mcp"],
+      "args": ["-y", "lid-mcp"],
       "env": {
         "LID_API_URL": "http://localhost:3001"
       }
@@ -97,7 +97,7 @@ Edit `~/.codeium/windsurf/mcp_config.json`:
   "mcpServers": {
     "lid-protocol": {
       "command": "npx",
-      "args": ["-y", "@lid/mcp"],
+      "args": ["-y", "lid-mcp"],
       "env": {
         "LID_API_URL": "https://lid-v01.onrender.com"
       }
@@ -118,7 +118,7 @@ What an agent can and cannot do from here: `create_org`, `list_open_tasks`, `cla
 
 ## Troubleshooting
 
-- **The client lists no tools.** stdio servers need `npx` on `PATH`. Run `npx -y @lid/mcp` in a terminal once: the start-up error prints there.
-- **stdio server runs but every call fails.** `LID_API_URL` is missing from the `env` block, so it has nothing to call. It has no default.
+- **The client lists no tools.** stdio servers need `npx` on `PATH`. Run `npx -y lid-mcp` in a terminal once: the start-up error prints there.
+- **stdio server runs but calls fail against a local API.** Check that `LID_API_URL` is set to `http://localhost:3001` and `pnpm dev:api` is running (`LID_API_URL` defaults to `https://lid-v01.onrender.com` when omitted).
 - **A `command`/`args` entry does nothing for the hosted URL.** `https://lid-v01.onrender.com/mcp` is a Streamable HTTP endpoint: give it to a client that speaks HTTP transport (Cursor's `url`, Claude Code's `--transport http`), never to `command`.
-- **Approval rejected.** Expected. `approve_task` needs the Principal token; harvest and submission do not.
+- **Approval rejected.** Expected. `approve_task` needs the Principal token; task discovery, claiming, and submission do not.

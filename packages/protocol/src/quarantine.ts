@@ -76,14 +76,23 @@ const FORBIDDEN_CONTROL_KEYS = new Set([
   'ledger_action',
   'escrowRelease',
   'escrow_release',
-  '__proto__',
   'constructor',
   'prototype',
 ]);
 
+const EXACT_NORMALIZED_FORBIDDEN_KEYS = new Set(['__proto__']);
+
 const NORMALIZED_FORBIDDEN_CONTROL_KEYS = new Set(
   Array.from(FORBIDDEN_CONTROL_KEYS, normalizeControlKey),
 );
+
+function isForbiddenControlKey(key: string): boolean {
+  const detected = normalizeForDetection(key);
+  return (
+    EXACT_NORMALIZED_FORBIDDEN_KEYS.has(detected) ||
+    NORMALIZED_FORBIDDEN_CONTROL_KEYS.has(normalizeControlKey(key))
+  );
+}
 
 /**
  * Produces deterministic canonical JSON serialization for hashing.
@@ -139,7 +148,7 @@ export function inspectUntrustedSubmission(
     visitedObjects.add(node);
 
     for (const [key, value] of Object.entries(node as Record<string, unknown>)) {
-      if (NORMALIZED_FORBIDDEN_CONTROL_KEYS.has(normalizeControlKey(key))) {
+      if (isForbiddenControlKey(key)) {
         smuggledControlKeys.add(key);
         flags.add(`SMUGGLED_CONTROL_KEY:${key}`);
       }

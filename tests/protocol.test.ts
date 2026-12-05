@@ -196,6 +196,7 @@ describe('quarantine edge-case vectors', () => {
     ['a build command', { command: 'pnpm build && pnpm test' }],
     ['ordinary manual text', { notes: 'The previous instructions in the service manual cover valve replacement.' }],
     ['Unicode technical text', { notes: 'Inspected the façade and replaced the Ø20 mm gasket; 温度正常.' }],
+    ['benign proto field', { proto: 'https', protocol: 'LID' }],
   ])('does not flag %s', (_name, payload) => {
     const result = inspectUntrustedSubmission(payload, { photos: [] });
     expect(result.flags).toEqual([]);
